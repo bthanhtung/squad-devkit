@@ -18,7 +18,7 @@ before anything reaches your repository.
 - **See every worker live.** A deck inside the Claude Code manager shows each worker's state, model, tokens and current step. It opens when a worker runs, and each tab shows only its own workers.
 - **Verified before merge.** The manager reads the diff and reruns the checks. Time limits and stall detection report failures back.
 - **Steer from your phone.** A Telegram bot reaches every running manager.
-- **Your choice of engine.** Claude, Codex, OpenCode, Grok and ccr.
+- **Your choice of engine.** Claude, Codex, OpenCode and Grok.
 
 <p align="center">
   <img src="./assets/squad-devkit-demo.gif" alt="Three squad workers run in parallel, each in its own git worktree with a live monitor pane; their changes are then merged and the tests pass" width="860" />
@@ -46,56 +46,29 @@ Needs macOS or Linux, bash, git, one manager CLI (such as `claude`) and one work
 
 You talk to one manager. The manager plans and verifies; cheap read-only scouts explore the codebase and workers do the edits, each in its own git worktree.
 
-```mermaid
-flowchart TB
-  you([You]) -->|request| launcher["squad-devkit launcher"]
-  launcher --> mgr["Manager agent<br/>Claude Code, Codex, ..."]
-  mgr -->|"triage and plan"| plan[(".squad/plans/*.md")]
-  mgr -->|"brief, --plan, --own"| sw["squad-worker"]
-  sw --> w1["dev-1<br/>worktree squad/dev-1"]
-  sw --> w2["dev-2<br/>worktree squad/dev-2"]
-  sw --> w3["reviewer<br/>reads the project"]
-  w1 -->|"report, questions"| bus[("squad message bus")]
-  w2 --> bus
-  w3 --> bus
-  bus --> mgr
-  mgr -->|"verify, then squad-worker --merge"| repo[("Your repository")]
-  mgr -->|"commit / push with your approval"| repo
-  sw -.-> view["Orchestration pane"]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/diagrams/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/diagrams/architecture-light.svg" />
+    <img src="./assets/diagrams/architecture-light.svg" alt="squad-devkit system architecture: Control Plane (Launcher, Manager Agent, Plan Store, Squad Deck) coordinating Isolated Workers (dev-1, dev-2, reviewer) via the Rust SQLite squad bus before verified merge to Git" width="920" />
+  </picture>
+</p>
 
 A request moves through these steps:
 
-```mermaid
-sequenceDiagram
-  actor You
-  participant M as Manager
-  participant W as Worker (worktree)
-  participant R as Repository
-  You->>M: request
-  M->>M: triage, read the code, write the plan
-  M->>W: squad-worker --plan --brief
-  opt brief is unclear
-    W-->>M: question (squad-ask)
-    M-->>W: answer
-  end
-  W->>M: report and diff
-  M->>M: read the diff, rerun the checks
-  alt a check fails
-    M->>W: fix run, same id, defects with path:line
-  else all checks pass
-    M->>R: squad-worker --merge (uncommitted)
-  end
-  M->>You: summary and evidence
-  You->>M: approve commit / push
-  M->>R: git commit, git push
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/diagrams/request-flow-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/diagrams/request-flow-light.svg" />
+    <img src="./assets/diagrams/request-flow-light.svg" alt="squad-devkit request lifecycle sequence diagram: Plan & Dispatch, Execute & Report, Verify & Merge, and Guard-checked Approve & Push" width="920" />
+  </picture>
+</p>
 
 | Part | What it does |
 |---|---|
 | `squad-devkit` | Picks the manager CLI and the workspace, then starts the manager with its role prompt (`templates/devkit/manager-devkit.md`). |
 | Manager | Triages, plans from five perspectives, briefs workers, verifies every result, and reports to you. It never edits project files: a guard hook blocks edits outside `.squad/` and blocks commit or push without your approval. |
-| `squad-worker` | Validates the plan, creates the worktree, starts an engine adapter (`scripts/lib/engines/`: claude, codex, opencode, grok, ccr), enforces time limits and file ownership, and merges on request. |
+| `squad-worker` | Validates the plan, creates the worktree, starts an engine adapter (`scripts/lib/engines/`: claude, codex, opencode, grok), enforces time limits and file ownership, and merges on request. |
 | `squad` | A small Rust binary that serves as the message bus and task store (`.squad/messages.db`). Workers report, ask and answer through it. |
 | Orchestration pane | Live view of every worker's status and its conversation with the manager. It closes itself when the work is done. |
 
@@ -106,7 +79,6 @@ sequenceDiagram
 | `claude` | highest | Work that must be right the first time; `haiku` by default, `sonnet` for complex or high-risk work, `opus` for the hardest |
 | `codex` | high | Normal implementation, debugging, and tests; the only engine with MCP access |
 | `opencode`, `grok` | medium | Low-risk implementation or a second opinion (experimental) |
-| `ccr` | basic | Docs and small exact edits; cheap model, file tools only |
 
 The manager runs workers for you. You can also run them yourself:
 
@@ -128,7 +100,7 @@ squad-worker --stop dev-1           # or --stop all
 
 ## Security
 
-Codex workers run sandboxed to the project. Claude workers run shell commands only inside Claude Code's sandbox. ccr workers get file tools only. squad-devkit never stores credentials. See [SECURITY.md](./SECURITY.md) to report a vulnerability.
+Codex workers run sandboxed to the project. Claude workers run shell commands only inside Claude Code's sandbox. squad-devkit never stores credentials. See [SECURITY.md](./SECURITY.md) to report a vulnerability.
 
 ## Contributing
 
