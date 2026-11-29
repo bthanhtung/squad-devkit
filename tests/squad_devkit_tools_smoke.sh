@@ -2,6 +2,15 @@
 set -euo pipefail
 fail() { echo "Assertion failed at line ${BASH_LINENO[0]}" >&2; exit 1; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
+host_os="$(uname -s)"
+posix_modes=1
+case "$host_os" in
+  MINGW*|MSYS*|CYGWIN*)
+    posix_modes=0
+    test_python="$(command -v python || command -v python3)"
+    ;;
+  *) test_python="$(command -v python3)" ;;
+esac
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/squad-tools-smoke.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/project/.squad/workers"
@@ -52,33 +61,36 @@ FAKE
 chmod +x "$tmp/bin/open" "$tmp/bin/orca"
 app="$XDG_DATA_HOME/squad-devkit/SquadNotifier.app"
 mkdir -p "$app/Contents/MacOS"
-touch "$app/Contents/MacOS/squad-notifier"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$app/Contents/MacOS/squad-notifier"
 chmod +x "$app/Contents/MacOS/squad-notifier"
 export TEST_OS=Darwin SQUAD_DEVKIT_WORKSPACE="$tmp/project" SQUAD_DEVKIT_ORCA_TERMINAL=terminal-1
 squad_notify title "$body"
 payload="$(tail -n 1 "$TEST_ARGS")"
 [[ "$(sed -n '1p' "$TEST_ARGS")" == -g && "$(sed -n '2p' "$TEST_ARGS")" == -a && "$(sed -n '3p' "$TEST_ARGS")" == "$app" ]] || fail
-[[ -f "$payload" && "$(stat -f '%Lp' "$payload" 2>/dev/null || stat -c '%a' "$payload")" == 600 ]] || fail
-[[ "$(stat -f '%Lp' "$(dirname "$payload")" 2>/dev/null || stat -c '%a' "$(dirname "$payload")")" == 700 ]] || fail
-python3 - "$payload" "$tmp" <<'PYTEST'
+[[ -f "$payload" ]] || fail
+if (( posix_modes )); then
+  [[ "$(stat -f '%Lp' "$payload" 2>/dev/null || stat -c '%a' "$payload")" == 600 ]] || fail
+  [[ "$(stat -f '%Lp' "$(dirname "$payload")" 2>/dev/null || stat -c '%a' "$(dirname "$payload")")" == 700 ]] || fail
+fi
+MSYS2_ARG_CONV_EXCL='*' "$test_python" - "$(<"$payload")" "$tmp" <<'PYTEST'
 import json,sys
-p=json.load(open(sys.argv[1])); t=sys.argv[2]
+p=json.loads(sys.argv[1]); t=sys.argv[2]
 assert p['bundle_id']=='com.stablyai.orca' and p['backend']=='orca' and p['handle']=='terminal-1'
 assert p['workspace']==t+'/project' and p['subtitle']=='project' and p['cli_path']==t+'/bin/orca'
 assert p['body'].startswith('"\'\\$(touch INJECTED)')
 PYTEST
 TMUX='/tmp/socket,1,2' TMUX_PANE=%42 squad_notify title body
 payload="$(tail -n 1 "$TEST_ARGS")"
-python3 - "$payload" <<'PYTEST'
+MSYS2_ARG_CONV_EXCL='*' "$test_python" - "$(<"$payload")" <<'PYTEST'
 import json,sys
-p=json.load(open(sys.argv[1])); assert (p['backend'],p['handle'],p['tmux_socket'])==('tmux','%42','/tmp/socket')
+p=json.loads(sys.argv[1]); assert (p['backend'],p['handle'],p['tmux_socket'])==('tmux','%42','/tmp/socket')
 PYTEST
 unset SQUAD_DEVKIT_ORCA_TERMINAL
 KITTY_WINDOW_ID=42 KITTY_LISTEN_ON=unix:/tmp/kitty squad_notify title body
 payload="$(tail -n 1 "$TEST_ARGS")"
-python3 - "$payload" <<'PYTEST'
+MSYS2_ARG_CONV_EXCL='*' "$test_python" - "$(<"$payload")" <<'PYTEST'
 import json,sys
-p=json.load(open(sys.argv[1])); assert (p['backend'],p['handle'],p['kitty_listen_on'])==('kitty','42','unix:/tmp/kitty')
+p=json.loads(sys.argv[1]); assert (p['backend'],p['handle'],p['kitty_listen_on'])==('kitty','42','unix:/tmp/kitty')
 PYTEST
 SQUAD_DEVKIT_NOTIFY_BACKEND=osascript squad_notify title body
 [[ "$(head -n 1 "$TEST_ARGS")" == - ]] || fail
@@ -94,7 +106,7 @@ chmod +x "$tmp/bin/terminal-notifier"
 SQUAD_DEVKIT_NOTIFY_APP="$tmp/missing" TERM_PROGRAM=Orca squad_notify title body
 grep -Fxq -- '-activate' "$TEST_ARGS" && grep -Fxq 'com.stablyai.orca' "$TEST_ARGS" && grep -Fxq -- '-title' "$TEST_ARGS" && grep -Fxq -- '-message' "$TEST_ARGS" || fail
 rm "$tmp/bin/terminal-notifier"
-if [[ "$(/usr/bin/uname -s 2>/dev/null || true)" == Darwin ]] && command -v swiftc >/dev/null 2>&1; then
+if [[ "$host_os" == Darwin ]] && command -v swiftc >/dev/null 2>&1; then
   export SQUAD_DEVKIT_NOTIFY_APP="$tmp/real/SquadNotifier.app"
   bash "$root/scripts/lib/squad-notify-macos-build.sh"
   bash "$root/scripts/lib/squad-notify-macos-build.sh" | grep -q 'up to date' || fail
@@ -103,13 +115,13 @@ if [[ "$(/usr/bin/uname -s 2>/dev/null || true)" == Darwin ]] && command -v swif
   unset -f command
   payload="$(tail -n 1 "$TEST_ARGS")"
   "$SQUAD_DEVKIT_NOTIFY_APP/Contents/MacOS/squad-notifier" --dry-run-click "$payload" >"$tmp/actions"
-  python3 - "$tmp/actions" <<'PYTEST'
+  "$test_python" - "$tmp/actions" <<'PYTEST'
 import json,sys
 p=json.load(open(sys.argv[1])); assert p['bundle_id']=='com.stablyai.orca' and not p['warnings'] and p['commands'][0][1:3]==['terminal','focus']
 PYTEST
   printf '%s\n' '{"title":"x","body":"x","cli_path":"/tmp/orca","handle":"--evil","bundle_id":"bad;id","backend":"orca"}' >"$tmp/hostile"
   "$SQUAD_DEVKIT_NOTIFY_APP/Contents/MacOS/squad-notifier" --dry-run-click "$tmp/hostile" >"$tmp/actions"
-  python3 - "$tmp/actions" <<'PYTEST'
+  "$test_python" - "$tmp/actions" <<'PYTEST'
 import json,sys
 p=json.load(open(sys.argv[1])); assert not p['commands'] and p['warnings']
 PYTEST
@@ -163,7 +175,7 @@ state=completed
 started=$now
 finished=$((now+2))
 EOF2
-out="$($root/scripts/squad-devkit.sh --stats)"
+out="$("$root/scripts/squad-devkit.sh" --stats)"
 awk '$1=="codex" && $2=="balanced" { found=($3==2 && $4=="100.0%" && $5=="2.00" && $6==170 && $7=="15.0s") } END { exit !found }' <<<"$out" || fail
 awk '$1=="claude" && $2=="-" { found=($3==1 && $4=="0.0%" && $5=="1.00" && $6==35 && $7=="4.0s") } END { exit !found }' <<<"$out" || fail
 awk '$1=="opencode" && $2=="fast" { found=($4=="-") } END { exit !found }' <<<"$out" || fail
@@ -174,10 +186,10 @@ awk '$1=="codex" && $2=="balanced" { found=1 } END { exit !found }' <<<"$out" ||
 mkdir -p "$tmp/empty"
 SQUAD_DEVKIT_PROJECT_ROOT="$tmp/empty" "$root/scripts/squad-devkit.sh" --stats | grep -qx 'no runs' || fail
 sed "s/started=$now/started=1/" .squad/workers/c.status >.squad/workers/old.status
-out="$($root/scripts/squad-devkit.sh --stats --days 1)"
+out="$("$root/scripts/squad-devkit.sh" --stats --days 1)"
 awk '$1=="claude" && $2=="-" && $3==1 { found=1 } END { exit !found }' <<<"$out" || fail
 rm .squad/workers/*.status
-[[ "$($root/scripts/squad-devkit.sh --stats)" == 'no runs' ]] || fail
+[[ "$("$root/scripts/squad-devkit.sh" --stats)" == 'no runs' ]] || fail
 cat >"$tmp/bin/tmux" <<'FAKE'
 #!/usr/bin/env bash
 if [[ "$1" == split-window ]]; then

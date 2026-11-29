@@ -26,7 +26,11 @@ fn pass_at_k_and_fixture_baseline() {
     assert_eq!(squad::eval::pass_at_k(3, 1, 3), 1.0);
     let dir = tempfile::tempdir().unwrap();
     let suite = dir.path().join("suite.json");
-    std::fs::write(&suite, r#"{"trials":2,"tasks":[{"id":"ok","cmd":"true"}]}"#).unwrap();
+    std::fs::write(
+        &suite,
+        r#"{"trials":2,"tasks":[{"id":"ok","cmd":"exit 0"}]}"#,
+    )
+    .unwrap();
     let report = squad::eval::run_fixture_suite(Path::new(&suite), None).unwrap();
     assert_eq!(report.tasks[0].passed, 2);
     let mut baseline = report.clone();
@@ -42,7 +46,7 @@ fn baseline_comparison_rejects_removed_task() {
     let suite = dir.path().join("suite.json");
     std::fs::write(
         &suite,
-        r#"{"tasks":[{"id":"missing","cmd":"false"},{"id":"kept","cmd":"true"}]}"#,
+        r#"{"tasks":[{"id":"missing","cmd":"exit 1"},{"id":"kept","cmd":"exit 0"}]}"#,
     )
     .unwrap();
     let baseline = squad::eval::run_fixture_suite(&suite, None).unwrap();
@@ -59,13 +63,13 @@ fn duplicate_task_ids_are_rejected() {
     let suite = dir.path().join("suite.json");
     std::fs::write(
         &suite,
-        r#"{"tasks":[{"id":"dup","cmd":"true"},{"id":"dup","cmd":"true"}]}"#,
+        r#"{"tasks":[{"id":"dup","cmd":"exit 0"},{"id":"dup","cmd":"exit 0"}]}"#,
     )
     .unwrap();
     let error = squad::eval::run_fixture_suite(&suite, None).unwrap_err();
     assert!(error.to_string().contains("dup"));
 
-    std::fs::write(&suite, r#"{"tasks":[{"id":"dup","cmd":"true"}]}"#).unwrap();
+    std::fs::write(&suite, r#"{"tasks":[{"id":"dup","cmd":"exit 0"}]}"#).unwrap();
     let report = squad::eval::run_fixture_suite(&suite, None).unwrap();
     let mut duplicate = report.clone();
     duplicate.tasks.push(duplicate.tasks[0].clone());
@@ -75,6 +79,7 @@ fn duplicate_task_ids_are_rejected() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn fixture_trials_are_isolated_and_oracle_grades_independently() {
     let dir = tempfile::tempdir().unwrap();
@@ -92,6 +97,7 @@ fn fixture_trials_are_isolated_and_oracle_grades_independently() {
     assert_eq!(report.tasks[0].passed, 2);
 }
 
+#[cfg(unix)]
 #[test]
 fn timed_out_command_fails_even_when_oracle_would_pass() {
     let dir = tempfile::tempdir().unwrap();
@@ -103,4 +109,30 @@ fn timed_out_command_fails_even_when_oracle_would_pass() {
     .unwrap();
     let report = squad::eval::run_fixture_suite(&suite, None).unwrap();
     assert_eq!(report.tasks[0].passed, 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn timed_out_command_kills_descendants_and_fails_grading() {
+    let dir = tempfile::tempdir().unwrap();
+    let suite = dir.path().join("suite.json");
+    // Keep the marker outside the trial directory so cleanup cannot hide a leak.
+    let marker = dir.path().join("marker.txt");
+    let marker_path = marker.to_str().unwrap().replace('\'', "''");
+    let suite_json = serde_json::json!({
+        "tasks": [{
+            "id": "timeout",
+            "cmd": format!(
+                r#"powershell.exe -NoProfile -Command "Start-Sleep -Seconds 3; Set-Content -LiteralPath '{marker_path}' -Value leaked" & exit /b 0"#
+            ),
+            "timeout_secs": 1,
+            "oracle": "exit /b 0",
+        }],
+    });
+    std::fs::write(&suite, suite_json.to_string()).unwrap();
+
+    let report = squad::eval::run_fixture_suite(&suite, None).unwrap();
+    assert_eq!(report.tasks[0].passed, 0);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!marker.exists(), "timed-out descendant wrote the marker");
 }
