@@ -18,6 +18,10 @@ while [[ -L "$source_file" ]]; do
   fi
 done
 script_dir="$(cd "$(dirname "$source_file")" && pwd)"
+source "$script_dir/lib/squad-platform.sh"
+if ! command -v squad >/dev/null 2>&1 && command -v squad.exe >/dev/null 2>&1; then
+  squad() { command squad.exe "$@"; }
+fi
 source "$script_dir/lib/squad-worktree.sh"
 source "$script_dir/lib/squad-panes.sh"
 # shellcheck source=lib/squad-plan.sh
@@ -553,8 +557,13 @@ reconcile_status() {
   [[ "$(status_get "$file" host)" == "$worker_host" ]] || return 0
   pid="$(status_get "$file" pid)"
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
-  table="$(LC_ALL=C ps -axo pid=,lstart=,stat= 2>/dev/null)" || return 0
-  actual="$(printf '%s\n' "$table" | awk -v pid="$pid" '$1 == pid { $1=""; sub(/^ +/, ""); print; exit }')"
+  if table="$(LC_ALL=C ps -axo pid=,lstart=,stat= 2>/dev/null)"; then
+    actual="$(printf '%s\n' "$table" | awk -v pid="$pid" '$1 == pid { $1=""; sub(/^ +/, ""); print; exit }')"
+  elif declare -F squad_is_windows >/dev/null 2>&1 && squad_is_windows && squad_pid_missing "$pid"; then
+    actual=""
+  else
+    return 0
+  fi
   expected="$(status_get "$file" process_started)"
   if [[ -z "$actual" ]]; then
     reason="worker process disappeared; exit status unavailable"
@@ -1626,10 +1635,11 @@ engine_started=""
 verify_pid=""
 stop_reason=""
 terminate_engine() {
-  [[ -n "$engine_pgid" ]] || return 0
-  kill -TERM -- "-$engine_pgid" 2>/dev/null || true
+  if [[ -n "$engine_pgid" ]] && ! squad_is_windows; then
+    kill -TERM -- "-$engine_pgid" 2>/dev/null || true
+  fi
   if [[ -n "$engine_pid" ]]; then
-    pkill -TERM -P "$engine_pid" 2>/dev/null || true
+    squad_kill_children "$engine_pid" TERM 2>/dev/null || true
     kill -TERM "$engine_pid" 2>/dev/null || true
   fi
 }
@@ -1655,7 +1665,7 @@ on_stop() {
   if [[ -n "$engine_pid" ]]; then
     terminate_engine
   elif [[ -n "$verify_pid" ]]; then
-    pkill -KILL -P "$verify_pid" 2>/dev/null || true
+    squad_kill_children "$verify_pid" KILL || true
     kill -KILL "$verify_pid" 2>/dev/null || true
   else
     exit 143
@@ -1862,7 +1872,7 @@ if (( title_default == 1 )); then
 fi
 unset SQUAD_RETRY_PREVIOUS_STATUS
 started_at="$(date +%s)"
-process_started="$(LC_ALL=C ps -p "$$" -o lstart= | awk '{$1=$1; print}' || true)"
+process_started="$(squad_pid_started "$$" || true)"
 run_profile=""
 [[ "$engine" == codex ]] && run_profile="$profile"
 actual_model=unknown
@@ -1876,7 +1886,7 @@ patch_file=""
 
 run_sandbox=none
 if [[ "$engine" == codex ]]; then
-  run_sandbox=workspace-write
+  run_sandbox="workspace-write"
   [[ "$sandbox_mode" != 0 ]] || run_sandbox=danger-full-access
   [[ "$role" != reviewer && "$role" != scout ]] || run_sandbox=read-only
   [[ "$yolo" != 1 ]] || run_sandbox=danger-full-access
@@ -2028,7 +2038,8 @@ open_monitor_pane() {
       local monitor_pid=""
       if [[ -f "$marker_path" ]]; then
         IFS= read -r monitor_pid <"$marker_path" || true
-        if [[ "$monitor_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$monitor_pid" 2>/dev/null; then
+        monitor_pid="${monitor_pid%$'\r'}"
+        if squad_monitor_pid_alive "$monitor_pid"; then
           return 0
         fi
       fi
@@ -2038,17 +2049,19 @@ open_monitor_pane() {
       fi
       if [[ -f "$marker_path" ]]; then
         IFS= read -r monitor_pid <"$marker_path" || true
-        if [[ "$monitor_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$monitor_pid" 2>/dev/null; then
+        monitor_pid="${monitor_pid%$'\r'}"
+        if squad_monitor_pid_alive "$monitor_pid"; then
           squad_panes_unlock "$workspace_root/$output_directory" .orchestration.lock
           return 0
         fi
       fi
-      local ready_file
+      local ready_file winpid
       ready_file="$(mktemp "$workspace_root/$output_directory/.monitor-ready.XXXXXXXX")" || {
         squad_panes_unlock "$workspace_root/$output_directory" .orchestration.lock
         return 1
       }
       rm -f "$ready_file"
+      winpid="${SQUAD_DEVKIT_MANAGER_WRAPPER_WINPID:-$(squad_win_pid "${SQUAD_DEVKIT_MANAGER_WRAPPER_PID:-}")}"
       {
         printf '#!/bin/bash\n'
         printf 'export SQUAD_ORCA_CLOSE_ON_EXIT=1\n'
@@ -2057,6 +2070,9 @@ open_monitor_pane() {
         [[ -z "${SQUAD_ORCA_CLOSE_SYNC:-}" ]] || printf 'export SQUAD_ORCA_CLOSE_SYNC=%q\n' "$SQUAD_ORCA_CLOSE_SYNC"
         printf 'export SQUAD_WORKER_MONITOR_READY=%q\n' "$ready_file"
         printf 'export SQUAD_DEVKIT_MANAGER_WRAPPER_PID=%q\n' "${SQUAD_DEVKIT_MANAGER_WRAPPER_PID:-}"
+        if [[ -n "$winpid" ]]; then
+          printf 'export SQUAD_DEVKIT_MANAGER_WRAPPER_WINPID=%q\n' "$winpid"
+        fi
         printf 'export SQUAD_DEVKIT_SESSION_START=%q\n' "${SQUAD_DEVKIT_SESSION_START:-}"
         printf 'export SQUAD_MANAGER_ID=%q\n' "$mgr_id"
         if [[ "${SQUAD_TUI:-0}" == "1" ]]; then
@@ -2078,7 +2094,8 @@ open_monitor_pane() {
       for _ in $(seq 1 "$max_wait"); do
         if [[ -f "$ready_file" ]]; then
           IFS= read -r monitor_pid <"$ready_file" || true
-          if [[ "$monitor_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$monitor_pid" 2>/dev/null; then
+          monitor_pid="${monitor_pid%$'\r'}"
+          if squad_monitor_pid_alive "$monitor_pid"; then
             printf '%s\n' "$monitor_pid" >"$marker_path"
             rm -f "$ready_file"
             squad_panes_unlock "$workspace_root/$output_directory" .orchestration.lock
@@ -2131,7 +2148,8 @@ open_monitor_pane() {
   for _ in $(seq 1 "$pane_wait"); do
     if [[ -f "$ready_file" ]]; then
       IFS= read -r monitor_pid <"$ready_file" || true
-      if [[ "$monitor_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$monitor_pid" 2>/dev/null; then
+      monitor_pid="${monitor_pid%$'\r'}"
+      if squad_monitor_pid_alive "$monitor_pid"; then
         rm -f "$ready_file"; return 0
       fi
     fi
@@ -2199,8 +2217,7 @@ run_engine() {
 
 file_age() {
   local modified
-  # GNU stat first: on Linux, BSD-style `stat -f` succeeds with other output.
-  modified="$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0)"
+  modified="$(squad_file_mtime "$1" || echo 0)"
   printf '%d' $(( $(date +%s) - modified ))
 }
 
@@ -2282,7 +2299,7 @@ if (( status == 0 )); then
   done
   wait "$engine_pid" 2>/dev/null || status=$?
   if [[ -n "$live_pid" ]] && kill -0 "$live_pid" 2>/dev/null; then
-    pkill -TERM -P "$live_pid" 2>/dev/null || true
+    squad_kill_children "$live_pid" TERM || true
     kill -TERM "$live_pid" 2>/dev/null || true
   fi
   engine_pid=""
@@ -2419,7 +2436,7 @@ if (( $gate_count > 0 || $expect_count > 0 )); then
   while kill -0 "$verify_pid" 2>/dev/null; do
     if (( $(date +%s) - verify_started >= 10#$verify_timeout * 60 )); then
       verify=timeout
-      pkill -KILL -P "$verify_pid" 2>/dev/null || true
+      squad_kill_children "$verify_pid" KILL || true
       kill -KILL "$verify_pid" 2>/dev/null || true
       break
     fi

@@ -2,6 +2,8 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     collections::HashSet,
     path::Path,
@@ -120,10 +122,19 @@ fn run_command(
     directory: &Path,
     timeout: Option<u64>,
 ) -> Result<(std::process::ExitStatus, bool)> {
-    let mut child_cmd = Command::new("sh");
-    child_cmd.arg("-c").arg(command).current_dir(directory);
     #[cfg(unix)]
-    child_cmd.process_group(0);
+    let mut child_cmd = {
+        let mut shell = Command::new("sh");
+        shell.arg("-c").arg(command).process_group(0);
+        shell
+    };
+    #[cfg(not(unix))]
+    let mut child_cmd = {
+        let mut shell = Command::new("cmd.exe");
+        shell.args(["/D", "/C"]).raw_arg(command);
+        shell
+    };
+    child_cmd.current_dir(directory);
     let mut child = child_cmd.spawn()?;
     let Some(timeout) = timeout else {
         return Ok((child.wait()?, false));
@@ -138,6 +149,14 @@ fn run_command(
             {
                 let _ = Command::new("kill")
                     .args(["-KILL", &format!("-{}", child.id())])
+                    .status();
+            }
+            #[cfg(windows)]
+            {
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
                     .status();
             }
             let _ = child.kill();
