@@ -64,6 +64,14 @@ A request moves through these steps:
   </picture>
 </p>
 
+### Hierarchy Mode walkthrough
+
+For larger features spanning multiple domains (e.g. `src/api/` and `src/web/`), Hierarchy Mode lets the Root Manager delegate to scoped Sub-Managers (`depth <= 2`, token-capped), each running parallel workers in its own git worktree before Root Manager verifies and merges:
+
+<p align="center">
+  <img src="./assets/demo/squad-devkit-hierarchy-intro.gif" alt="Animated walkthrough of squad-devkit Hierarchy Mode showing Root Manager, parallel Sub-Managers with 600k token caps, isolated git worktrees, Rust SQLite bus, Squad Deck, Telegram remote, and Guard Hook approval" width="920" />
+</p>
+
 | Part | What it does |
 |---|---|
 | `squad-devkit` | Picks the manager CLI and the workspace, then starts the manager with its role prompt (`templates/devkit/manager-devkit.md`). |
@@ -96,7 +104,7 @@ squad-worker --stop dev-1           # or --stop all
 - [Squad deck](./docs/squad-devkit.md#squad-deck): a live, observe-only worker dashboard docked in the Claude Code manager
 - [squad CLI reference](./docs/squad-cli.md)
 - [Changelog](./CHANGELOG.md)
-- Demos: [setup wizard](./assets/demo/setup-wizard.gif), [orchestration view](./assets/demo/orchestration-graph.gif), [hierarchy mode](./assets/demo/hierarchy.gif), [classic panes](./assets/demo/panes.gif)
+- Demos: [setup wizard](./assets/demo/setup-wizard.gif), [orchestration view](./assets/demo/orchestration-graph.gif), [hierarchy mode](./assets/demo/hierarchy.gif), [hierarchy walkthrough](./assets/demo/squad-devkit-hierarchy-intro.gif), [classic panes](./assets/demo/panes.gif)
 
 ## Security
 
