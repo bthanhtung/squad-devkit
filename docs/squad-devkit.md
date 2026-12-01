@@ -283,6 +283,8 @@ squad-worker scout-1 --role scout --brief 'Locate authentication handlers, calle
 
 Reviewer and scout workers are read-only at the engine level: Claude reviewers drop Edit/Write (`Read,Glob,Grep,Bash`) while Claude scouts get `Read,Glob,Grep` (no Edit/Write/Bash), ccr gets `Read,Glob,Grep`, Codex runs with `--sandbox read-only`, and OpenCode uses its `plan` agent (grok has no read-only mode).
 
+Claude researcher workers also get `WebSearch` and `WebFetch`, pre-approved through `--allowedTools` (merged with `SQUAD_WORKER_CLAUDE_ALLOWED_TOOLS`); their shell commands stay sandboxed (no network for curl).
+
 | Option | Meaning |
 |---|---|
 | `--engine claude\|codex\|opencode\|grok\|ccr` | Worker engine (required except with `--role scout`, which resolves configured/cheapest engine) |

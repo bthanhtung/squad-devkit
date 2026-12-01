@@ -79,6 +79,20 @@ role=scout squad_engine build_command || fail
 [[ "${engine_command[*]}" == *'--tools Read,Glob,Grep --permission-mode'* ]] || fail
 role=scout SQUAD_WORKER_CLAUDE_TOOLS=X squad_engine build_command || fail
 [[ "${engine_command[*]}" == *'--tools X --permission-mode'* ]] || fail
+# Researchers also get the web tools; other editing roles do not.
+role=researcher squad_engine build_command || fail
+[[ "${engine_command[*]}" == *'--tools Read,Edit,Write,Glob,Grep,Bash,WebSearch,WebFetch --permission-mode'* ]] || fail
+[[ "${engine_command[*]}" == *'--allowedTools WebSearch,WebFetch'* ]] || fail
+role=researcher SQUAD_WORKER_CLAUDE_TOOLS=X squad_engine build_command || fail
+[[ "${engine_command[*]}" == *'--tools X --permission-mode'* ]] || fail
+role=researcher SQUAD_WORKER_CLAUDE_ALLOWED_TOOLS="Bash(git status)" squad_engine build_command || fail
+[[ "${engine_command[*]}" == *'--allowedTools Bash(git status),WebSearch,WebFetch'* ]] || fail
+role=researcher SQUAD_WORKER_CLAUDE_ALLOWED_TOOLS="WebSearch" squad_engine build_command || fail
+[[ "${engine_command[*]}" == *'--allowedTools WebSearch,WebFetch'* ]] || fail
+role=researcher SQUAD_WORKER_CLAUDE_TOOLS=X squad_engine build_command || fail
+[[ "${engine_command[*]}" != *--allowedTools* ]] || fail
+role=dev squad_engine build_command || fail
+[[ "${engine_command[*]}" != *WebSearch* && "${engine_command[*]}" != *WebFetch* ]] || fail
 
 # Codex: every configured MCP server except --mcp ones is disabled without copying
 # credentials; a failed listing or a missing bearer token refuses the launch (3).

@@ -20,15 +20,32 @@ engine_claude_build_command() {
   fi
   # Reviewers and scouts run in place on the project, so they get no edit tools.
   # Scouts also omit Bash so pre-plan exploration stays strictly read-only and lean.
+  # Researchers also get WebSearch and WebFetch (shell commands stay sandboxed, no curl).
   local default_tools=Read,Edit,Write,Glob,Grep,Bash
   case "${role:-}" in
     reviewer) default_tools=Read,Glob,Grep,Bash ;;
     scout) default_tools=Read,Glob,Grep ;;
+    researcher) default_tools=Read,Edit,Write,Glob,Grep,Bash,WebSearch,WebFetch ;;
   esac
+  local effective_tools="${SQUAD_WORKER_CLAUDE_TOOLS:-$default_tools}"
+  # Headless runs refuse unapproved tools, so researchers pre-approve the web tools they were given.
+  if [[ "${role:-}" == researcher ]]; then
+    local web_tool allowed_list=",${SQUAD_WORKER_CLAUDE_ALLOWED_TOOLS:-}"
+    allowed_list="${allowed_list//[[:space:]]/,},"
+    local approved="${SQUAD_WORKER_CLAUDE_ALLOWED_TOOLS:-}"
+    for web_tool in WebSearch WebFetch; do
+      [[ ",$effective_tools," == *",$web_tool,"* ]] || continue
+      [[ "$allowed_list" == *",$web_tool,"* ]] && continue
+      approved="${approved:+$approved,}$web_tool"
+    done
+    if [[ -n "$approved" ]]; then
+      claude_allowed_tools=(--allowedTools "$approved")
+    fi
+  fi
   local permission_arguments=(--permission-mode "${SQUAD_WORKER_CLAUDE_PERMISSION_MODE:-acceptEdits}")
   [[ "$yolo" != 1 ]] || permission_arguments=(--dangerously-skip-permissions)
   engine_command=(claude -p --model "$model" --strict-mcp-config --disable-slash-commands
-    --no-session-persistence --tools "${SQUAD_WORKER_CLAUDE_TOOLS:-$default_tools}"
+    --no-session-persistence --tools "$effective_tools"
     "${permission_arguments[@]}"
     ${claude_allowed_tools[@]+"${claude_allowed_tools[@]}"} --settings "$claude_settings"
     --add-dir "$workspace_root" --output-format stream-json --verbose "$prompt")
