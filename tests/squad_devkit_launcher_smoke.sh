@@ -149,7 +149,7 @@ mkdir -p "$plain_directory"
 resolved_plain_directory="$(cd "$plain_directory" && pwd -P)"
 plain_dry_run="$(cd "$plain_directory" && "$repo_root/scripts/squad-devkit.sh" --dry-run 2>"$temp_directory/plain-log")"
 [[ "$plain_dry_run" == *"Project: $resolved_plain_directory"* ]] || fail
-rg -q 'is not a git repository; squad init will create .squad/' "$temp_directory/plain-log"
+if rg -q 'is not a git repository' "$temp_directory/plain-log"; then fail; fi
 general_dry_run="$(cd "$HOME" && "$repo_root/scripts/squad-devkit.sh" --dry-run)"
 [[ "$general_dry_run" == *"Project: $HOME/.squad-devkit"* ]] || fail
 [[ "$general_dry_run" == *'Mode: general workspace'* ]] || fail

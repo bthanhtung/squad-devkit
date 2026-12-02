@@ -856,7 +856,6 @@ normalize_worker_list() {
       exit 2
     fi
     kept="$(drop_agy_worker "$1")"
-    echo "Note: ignoring agy in ${2:-workers}: Antigravity blocks CLI calls from other AI agents, so it cannot be a worker." >&2
     set -- "$kept" "${2:-}"
   fi
   for item in ${1//,/ }; do
@@ -960,10 +959,6 @@ if [[ -z "$project_directory" && "$(pwd -P)" == "$(cd "$HOME" && pwd -P)" ]] &&
 else
   project_directory="$(resolve_project_reference "${project_directory:-$PWD}")"
   project_directory="$(resolve_project_directory "$project_directory")"
-  if [[ -z "$devkit_action" ]] && ! git -C "$project_directory" rev-parse --show-toplevel >/dev/null 2>&1; then
-    printf 'Note: %s is not a git repository; squad init will create .squad/ there.\n' \
-      "$project_directory" >&2
-  fi
   project_directory="$(cd "$project_directory" && pwd -P)"
   if [[ "$project_directory" == "$(cd "$HOME" && pwd -P)" ]] && ! is_truthy "${SQUAD_DEVKIT_ALLOW_HOME:-}"; then
     echo "Refusing to use your home directory as the project; pass a project name or path." >&2
@@ -1017,7 +1012,6 @@ template_marker='<!-- squad-devkit template'
 build_manager_prompt() {
   local worker_line=""
   local worker_catalog=""
-  local missing_mapping=""
   local worker_order_line=""
   local prompt=""
   local eff_scout_engine="$scout_engine_opt"
@@ -1038,9 +1032,6 @@ build_manager_prompt() {
     worker_line="No worker engine is installed, so do the work yourself instead of starting squad-worker."
   else
     worker_catalog="$(squad_worker_model_catalog "${worker_engines[@]}")" || return $?
-    while IFS= read -r missing_mapping; do
-      [[ -z "$missing_mapping" ]] || printf 'Worker models: %s; run squad config workers, then squad-worker --models.\n' "$missing_mapping" >&2
-    done < <(printf '%s' "$worker_catalog" | squad_jq -r '.[] | select(.installed and .tier != "" and .source == "unresolved" and .engine != "ccr") | "\(.engine) \(.tier): set SQUAD_WORKER_\(.engine | ascii_upcase)_MODEL_\(.tier | ascii_upcase)"')
     worker_order_line="Installed worker engines, most trusted first: ${worker_engines[*]}"
     if [[ "$setup_mode" == custom && "$workers_from_flag" == 0 && -n "$workers_opt" ]]; then
       worker_order_line="Installed worker engines, in the order the human chose (prefer earlier ones): ${worker_engines[*]}"

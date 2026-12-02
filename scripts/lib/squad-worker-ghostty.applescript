@@ -9,6 +9,7 @@ on run argv
 		set surfaceConfiguration to new surface configuration
 		set initial working directory of surfaceConfiguration to item 3 of argv
 		set command of surfaceConfiguration to item 4 of argv
+		set wait after command of surfaceConfiguration to false
 		set newTerminal to missing value
 		if previousId is not "" then
 			try

@@ -80,7 +80,7 @@ if [[ -f "$router_log" ]] && (( $(du -sk "$router_log" | cut -f 1) > 10240 )); t
   tail -n 2000 "$router_log" >"$router_log.tmp" && mv "$router_log.tmp" "$router_log"
 fi
 
-if (( quiet == 0 || removed > 0 )); then
+if (( quiet == 0 )); then
   printf 'squad-devkit: removed %d finished worker run(s) from %s (%s now).\n' \
     "$removed" "$workers" "$(du -sh "$workers" | cut -f 1 | tr -d ' ')" >&2
 fi

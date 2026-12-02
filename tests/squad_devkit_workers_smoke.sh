@@ -94,9 +94,7 @@ git init -q
 out=$("$DEVKIT" --dry-run --manager codex --workers opencode --disable-workers claude,ccr 2>"$tmpdir/warnings")
 echo "$out"
 grep -q "Installed worker engines, most trusted first: opencode" <<<"$out" || fail "unexpected output: $out"
-grep -q 'SQUAD_WORKER_OPENCODE_MODEL_FAST' "$tmpdir/warnings" || fail 'missing fast tier warning'
-grep -q 'squad config workers' "$tmpdir/warnings" || fail 'missing setup guidance'
-if grep -Eq 'CODEX|CLAUDE|CCR' "$tmpdir/warnings"; then fail 'unselected engines warned'; fi
+if grep -q 'Worker models:' "$tmpdir/warnings"; then fail 'startup must not print worker model mapping warnings'; fi
 mkdir -p .squad
 cat > .squad/worker-models.json <<'JSON'
 {"version":1,"engines":{"opencode":{"fast":{"model":"f"},"balanced":{"model":"b"},"strong":{"model":"s"}}}}
@@ -160,7 +158,7 @@ grep -q 'codex.*\[disabled\]' <<<"$out" || fail "deny must win over allow"
 out=$(SQUAD_DEVKIT_DISABLE_WORKERS=opencode "$DEVKIT" --doctor --workers opencode,codex)
 grep -q 'opencode.*\[disabled\]' <<<"$out" || fail "environment deny must apply"
 grep -q 'codex.*\[enabled\]' <<<"$out" || fail "environment deny must override config"
-# agy can no longer be a worker: a saved config naming it is accepted with one note.
+# agy can no longer be a worker: a saved config naming it is accepted silently.
 cat << CFG > "$HOME/.config/squad-devkit/config"
 manager=codex
 workers=opencode,agy
@@ -168,7 +166,7 @@ CFG
 status=0
 out=$("$DEVKIT" --dry-run --manager codex 2>"$tmpdir/warnings") || status=$?
 [[ "$status" == 0 ]] || fail "config naming agy must not fail the launcher (exit $status): $(cat "$tmpdir/warnings")"
-[[ "$(grep -c 'Note: ignoring agy in workers' "$tmpdir/warnings")" == 1 ]] || fail "expected exactly one agy note: $(cat "$tmpdir/warnings")"
+[[ "$(grep -c 'ignoring agy in' "$tmpdir/warnings")" == 0 ]] || fail "agy note must not be printed: $(cat "$tmpdir/warnings")"
 grep -q "Installed worker engines, most trusted first: opencode" <<<"$out" || fail "agy not dropped from the worker order: $out"
 status=0
 "$DEVKIT" --dry-run --manager codex --workers agy >/dev/null 2>"$tmpdir/warnings" || status=$?
