@@ -606,11 +606,22 @@ worker_status_files() {
   return 0
 }
 
-# The newest status file of a worker's runs that used a worktree.
+# The newest status file of a worker's runs whose worktree directory still exists.
 latest_status_with_worktree() {
+  local file path
+  while IFS= read -r file; do
+    path="$(status_get "$file" worktree)"
+    [[ -n "$path" && -d "$path" ]] && { printf '%s\n' "$file"; return 0; }
+  done < <(worker_status_files "$1")
+  return 0
+}
+
+# The newest status file of a worker's runs that used this worktree path:
+# status_for_worktree <id> <worktree path>. Prints nothing if none matches.
+status_for_worktree() {
   local file
   while IFS= read -r file; do
-    [[ -n "$(status_get "$file" worktree)" ]] && { printf '%s\n' "$file"; return 0; }
+    [[ "$(status_get "$file" worktree)" == "$2" ]] && { printf '%s\n' "$file"; return 0; }
   done < <(worker_status_files "$1")
   return 0
 }
@@ -782,10 +793,11 @@ review_exists() {
 
 # Returns 1 for a high-risk plan's or sensitive patch without a review, or for
 # changes outside --own, unless --override-review was given:
-# review_gate <target> <patch file>.
+# review_gate <target> <patch file> <worktree path>. Only the run that owns that
+# worktree supplies plan, owned and verify; a same-id run of another repository never does.
 review_gate() {
   local target="$1" patch="$2" file plan="" reasons="" sensitive scope="" owned="" paths record path
-  file="$(worker_status_files "$target" | head -n 1)"
+  file="$(status_for_worktree "$target" "$3")"
   [[ -z "$file" ]] || plan="$(status_get "$file" plan)"
   [[ -z "$file" ]] || owned="$(status_get "$file" owned)"
   if [[ -n "$owned" ]]; then
@@ -1203,7 +1215,7 @@ if [[ "$action" == merge || "$action" == discard || "$action" == diff ]]; then
       echo "Discarded $target's worktree and branch squad/$target."
       continue
     fi
-    if [[ -z "$(latest_status_with_worktree "$target")" ]]; then
+    if [[ -z "$(status_for_worktree "$target" "$home/$target")" ]]; then
       echo "squad-worker: scope check skipped for $target; no owned files are known."
     fi
     worktree_commit "$home/$target" "$target: pending changes" >/dev/null 2>&1 || true
@@ -1213,7 +1225,7 @@ if [[ "$action" == merge || "$action" == discard || "$action" == diff ]]; then
       worktree_remove "$root" "$target"
       record_worktree_action merged
       echo "$target made no changes; removed its worktree."
-    elif ! review_gate "$target" "$patch_file"; then
+    elif ! review_gate "$target" "$patch_file" "$home/$target"; then
       exit_status=3
     elif apply_output="$(worktree_apply "$root" "$patch_file")"; then
       worktree_remove "$root" "$target"
