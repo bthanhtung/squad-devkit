@@ -31,6 +31,10 @@ def wait_for(check, process, timeout=5):
 
 
 def main():
+    # Deterministic glyphs and snapshot width, whatever the caller's terminal.
+    os.environ['SQUAD_ASCII'] = '0'
+    os.environ.pop('COLUMNS', None)
+    os.environ.pop('NO_COLOR', None)
     with tempfile.TemporaryDirectory() as directory:
         db = Path(directory) / '.squad' / 'messages #?.db'
         db.parent.mkdir()
@@ -196,6 +200,99 @@ def main():
             canvas = lines(tui.dashboard_canvas(busy, str(db), width, 0))
             assert position(canvas, 'worker-one')[0] < 20
             assert position(canvas, 'SESSION LOG')[0] < position(canvas, 'Task 161')[0]
+        assert tui.render_snapshot(state, 120, str(db)) == tui.render_snapshot(state, 120, str(db), layout='classic')
+        dash_state = dict(state, tasks=[dict(state['tasks'][0]), dict(state['tasks'][0], id='task-2', title='Ship it', status='done', assigned_to=None)])
+        for width in (80, 120):
+            dash = tui.render_snapshot(dash_state, width, str(db), layout='dash')
+            for value in ('SQUAD-DEVKIT · MANAGER DECIDES · WORKERS DIG', '■ manager · plans', '■ tester/reviewer · verifies',
+                          '┌ dev · ', 'back to manager', 'session log', 'manager [ orchestrating ]', 'agents [ 1 live ]',
+                          'tests [ 1/2 ✓ ]', 'manager-2 · main session', '[|] Build feature', '-> worker-one',
+                          '[✓] Ship it', '-> (unassigned)', 'main context', 'hello worker', '» 3 workers'):
+                assert value in dash, (width, value)
+            assert all(len(line) <= width for line in dash.splitlines()), width
+            assert all(len(''.join(text for text, _ in row)) <= width for row in tui.dash_canvas(dash_state, str(db), width, 0))
+        assert tui.dash_canvas(dash_state, str(db), 120, 0) != tui.dash_canvas(dash_state, str(db), 120, 1)
+        empty = {'exists': False, 'agents': [], 'runs': [], 'tasks': [], 'messages': []}
+        empty_text = tui.render_snapshot(empty, 80, '/missing.db', layout='dash')
+        assert 'Database not found: /missing.db' in empty_text and 'no token data yet' in empty_text
+        dash_report = Path(directory) / 'ratio.md'
+        dash_report.write_text('x' * 399 + '\n')
+        ratio_runs = [{'worker_id': 'scout-a', 'role': 'scout', 'engine': 'claude', 'model': 'haiku', 'state': 'completed',
+                       'tokens_in': 1000, 'tokens_cached': None, 'status_file': str(Path(directory) / 'ratio.status'),
+                       'verify': 'check', 'verify_exit': '0', 'finished': '5'},
+                      {'worker_id': 'tester-b', 'role': 'tester', 'engine': 'opencode', 'model': None, 'actual_model': 'glm-5.2',
+                       'state': 'failed', 'finished': '6', 'tokens_in': 3000, 'tokens_cached': 0, 'status_file': str(Path(directory) / 'gone.status')}]
+        ratio = tui.render_snapshot(dict(empty, exists=True, runs=ratio_runs), 100, str(db), layout='dash')
+        assert '≈ 40x less' in ratio and '(est.)' in ratio and '100 tok' in ratio and '4k tok' in ratio
+        assert '┌ scout · claude/haiku' in ratio and '┌ tester · opencode/glm-5.2' in ratio and '[✗]' in ratio and '[✓]' in ratio
+        assert 'tests [ 1/1 ✓ ]' in ratio
+        fail_row = next(row for row in tui.dash_canvas(dict(empty, exists=True, runs=ratio_runs), str(db), 100, 0)
+                        if any('tester-b' in text and 'failed' in text for text, _ in row) and any(t.strip() == 'fail' for t, _ in row))
+        assert next(color for text, color in fail_row if text.strip() == 'fail') == 6
+        assert '✗ failed · tester-b' in ratio
+        verify_fail = [dict(ratio_runs[0], verify_exit='1', report=str(dash_report))]
+        verify_text = tui.render_snapshot(dict(empty, exists=True, runs=verify_fail), 100, str(db), layout='dash')
+        assert '✗ verify failed · scout-a' in verify_text
+
+        # Terminal compatibility: display width, ASCII fallback, narrow widths, no-terminal fallback.
+        assert tui.disp_width('漢áb') == 4 and tui.disp_width('abc') == 3
+        assert tui.disp_width(tui.trunc('漢字漢字漢字', 5)) <= 5 and tui.trunc('漢字漢字漢字', 5).endswith('…')
+        wide_state = dict(dash_state, tasks=dash_state['tasks'] + [dict(state['tasks'][0], id='task-cjk', title='部署 機能 café é')],
+                          messages=state['messages'] + [dict(state['messages'][0], id=2, content='全角テキスト' * 12)],
+                          runs=state['runs'] + [dict(state['runs'][0], worker_id='工作者', role='開発', state='done')])
+        try:
+            for ascii_mode in (False, True):
+                tui.ASCII = ascii_mode
+                for layout in ('classic', 'dash'):
+                    for width in (20, 45, 80, 120, 200):
+                        text = tui.render_snapshot(wide_state, width, str(db), layout=layout)
+                        assert 'SQUAD-DEVKIT' in text, (ascii_mode, layout, width)
+                        assert all(tui.disp_width(line) <= width for line in text.splitlines()), (ascii_mode, layout, width)
+                        assert all(tui.disp_width(''.join(t for t, _ in row)) <= width
+                                   for row in tui.build_canvas(wide_state, str(db), width, 0, layout)), (layout, width)
+                        assert not ascii_mode or text.isascii(), (layout, width)
+                        assert not ascii_mode or '...' in text or width == 200, (layout, width)
+        finally:
+            tui.ASCII = False
+        assert tui.render_snapshot(state, 19, str(db)) == 'terminal too narrow'
+        assert tui.render_snapshot(state, 10, str(db), layout='dash') == 'terminal t'
+        stacked = lines(tui.dash_canvas(dash_state, str(db), 45, 0))
+        assert position(stacked, '┌ workers')[1] == 0 == position(stacked, '┌ manager-2 · main session')[1]
+        assert position(stacked, '┌ workers')[0] < position(stacked, '┌ manager-2 · main session')[0]
+        side = lines(tui.dash_canvas(dash_state, str(db), 80, 0))
+        assert position(side, '┌ workers')[0] == position(side, '┌ manager-2 · main session')[0]
+        saved = {key: os.environ.get(key) for key in ('NO_COLOR', 'TERM')}
+        try:
+            for no_color, term, allowed in (('', 'xterm-256color', True), ('1', 'xterm-256color', False), ('', 'dumb', False), ('', '', False)):
+                os.environ['NO_COLOR'], os.environ['TERM'] = no_color, term
+                assert tui.color_allowed() == allowed, (no_color, term)
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        plain_env = {k: v for k, v in os.environ.items() if k not in ('LC_ALL', 'LC_CTYPE', 'SQUAD_ASCII')}
+        for extra in ({'LANG': 'C'}, {'SQUAD_ASCII': '1'}):
+            for layout in ('classic', 'dash'):
+                text = subprocess.check_output([sys.executable, str(SCRIPT), '--db', str(db), '--snapshot', '--layout', layout],
+                                               text=True, env=dict(plain_env, COLUMNS='45', **extra))
+                assert 'SQUAD-DEVKIT' in text and text.isascii(), (extra, layout)
+                assert all(len(line) <= 45 for line in text.splitlines()), (extra, layout)
+        for term in ('dumb', None, 'xterm-256color'):
+            env = dict(plain_env, COLUMNS='60', SQUAD_ASCII='1', TERM=term or '')
+            if term is None:
+                env.pop('TERM')
+            live = subprocess.Popen([sys.executable, str(SCRIPT), '--db', str(db), '--interval', '0.3'],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+            time.sleep(1.5)
+            live.send_signal(signal.SIGINT)
+            out = live.communicate(timeout=5)[0].decode('utf-8', 'replace')
+            assert live.returncode == 0, (term, live.returncode, out)
+            assert 'SQUAD-DEVKIT' in out and 'Traceback' not in out and '\x1b' not in out, (term, out)
+            assert out.count('SQUAD-DEVKIT') >= 2 and '\n\n' in out, term
+            assert all(len(line) <= 60 for line in out.splitlines()), term
+
         manager = subprocess.Popen(['sleep', '30'])
         master, slave = pty.openpty()
         process = None

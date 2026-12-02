@@ -102,6 +102,67 @@ squad_panes_herdr_manager() {
   fi
 }
 
+# squad_panes_detect_backend <workspace>
+# Prints "<backend> <manager>" for the split backend of the calling terminal, or
+# nothing when there is none. No side effects: it only reads the environment and
+# queries terminal CLIs. A Herdr desktop terminal whose pane cannot be resolved
+# to one local pane prints "herdr_app" alone; a Herdr TUI without a pane prints
+# nothing (neither falls through to later backends).
+squad_panes_detect_backend() {
+  local workspace="$1" osascript_command="${SQUAD_DEVKIT_OSASCRIPT:-osascript}" manager="" wt_cmd
+  if [[ -n "${TMUX:-}" && -n "${TMUX_PANE:-}" ]] && command -v tmux >/dev/null 2>&1; then
+    printf 'tmux %s\n' "$TMUX_PANE"
+  elif manager="$(squad_panes_orca_manager "$workspace")" && [[ -n "$manager" ]] &&
+    command -v "$(squad_panes_orca_cli)" >/dev/null 2>&1 && squad_has_jq; then
+    printf 'orca %s\n' "$manager"
+  elif [[ "$(squad_panes_herdr_kind)" == herdr_app ]]; then
+    manager="$(squad_panes_herdr_app_manager)"
+    if [[ -z "$manager" || "$manager" == *[[:space:]]* ]]; then
+      printf 'herdr_app\n'
+    else
+      printf 'herdr_app %s\n' "$manager"
+    fi
+  elif [[ "$(squad_panes_herdr_kind)" == herdr ]]; then
+    manager="$(squad_panes_herdr_manager)"
+    [[ -z "$manager" ]] || printf 'herdr %s\n' "$manager"
+  elif [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
+    printf 'zellij %s\n' "${ZELLIJ_SESSION_NAME:-zellij}"
+  elif [[ -n "${WEZTERM_PANE:-}" ]] && command -v wezterm >/dev/null 2>&1; then
+    printf 'wezterm %s\n' "$WEZTERM_PANE"
+  elif [[ -n "${KITTY_WINDOW_ID:-}" ]] && command -v kitten >/dev/null 2>&1; then
+    printf 'kitty %s\n' "$KITTY_WINDOW_ID"
+  elif [[ -n "${WT_SESSION:-}" ]] && wt_cmd="$(squad_find_wt)" && [[ -n "$wt_cmd" ]]; then
+    printf 'wt %s\n' "$WT_SESSION"
+  elif [[ -n "${ITERM_SESSION_ID:-}" ]] && command -v "$osascript_command" >/dev/null 2>&1; then
+    printf 'iterm %s\n' "${ITERM_SESSION_ID#*:}"
+  elif [[ -n "${SQUAD_DEVKIT_GHOSTTY_TERMINAL:-}" ]] && command -v "$osascript_command" >/dev/null 2>&1; then
+    printf 'ghostty %s\n' "$SQUAD_DEVKIT_GHOSTTY_TERMINAL"
+  fi
+}
+
+# squad_panes_auto_tmux <workspace>
+# Decides whether `squad-devkit --here` should start the manager inside tmux
+# because the terminal has no split backend. Prints "yes (reason)" or "no (reason)".
+# Returns 0 to wrap in tmux, 2 when wrapping would help but tmux is not installed,
+# 1 otherwise.
+squad_panes_auto_tmux() {
+  local detected
+  if [[ "${SQUAD_DEVKIT_AUTO_TMUX:-1}" == 0 ]]; then
+    printf 'no (SQUAD_DEVKIT_AUTO_TMUX=0)\n'; return 1
+  fi
+  if [[ -n "${TMUX:-}" ]]; then
+    printf 'no (already inside tmux)\n'; return 1
+  fi
+  detected="$(squad_panes_detect_backend "$1")"
+  if [[ -n "$detected" ]]; then
+    printf 'no (%s split backend)\n' "${detected%% *}"; return 1
+  fi
+  if ! command -v tmux >/dev/null 2>&1; then
+    printf 'no (no split backend in %s and tmux is not installed)\n' "${TERM_PROGRAM:-this terminal}"; return 2
+  fi
+  printf 'yes (no split backend in %s)\n' "${TERM_PROGRAM:-this terminal}"
+}
+
 squad_open_monitor() {
   # shellcheck disable=SC2034 # read by callers (squad-worker.sh)
   SQUAD_PANES_LAST_BACKEND="" SQUAD_PANES_LAST_CREATED="" SQUAD_PANES_LAST_FILE=""
@@ -111,36 +172,12 @@ squad_open_monitor() {
     [[ "$required" != required ]] && return 0
     echo "squad-worker: split disabled; enable panes and use a supported terminal or tmux" >&2; return 1
   fi
-  local osascript_command="${SQUAD_DEVKIT_OSASCRIPT:-osascript}"
-  local backend="" manager="" wt_cmd
-  if [[ -n "${TMUX:-}" && -n "${TMUX_PANE:-}" ]] && command -v tmux >/dev/null 2>&1; then
-    backend=tmux; manager="$TMUX_PANE"
-  elif manager="$(squad_panes_orca_manager "$workspace")" && [[ -n "$manager" ]] &&
-    command -v "$(squad_panes_orca_cli)" >/dev/null 2>&1 && squad_has_jq; then
-    backend=orca
-  elif [[ "$(squad_panes_herdr_kind)" == herdr_app ]]; then
-    manager="$(squad_panes_herdr_app_manager)"
-    if [[ -z "$manager" || "$manager" == *[[:space:]]* ]]; then
-      echo "squad-worker: Herdr desktop terminal (${HC_TERMINAL_ID:-unknown}) could not be resolved to a unique local pane; fix the terminal or use tmux" >&2
-      [[ "$required" != required ]] && return 0
-      return 1
-    fi
-    backend=herdr_app
-  elif [[ "$(squad_panes_herdr_kind)" == herdr ]]; then
-    manager="$(squad_panes_herdr_manager)"
-    [[ -n "$manager" ]] && backend=herdr
-  elif [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
-    backend=zellij; manager="${ZELLIJ_SESSION_NAME:-zellij}"
-  elif [[ -n "${WEZTERM_PANE:-}" ]] && command -v wezterm >/dev/null 2>&1; then
-    backend=wezterm; manager="$WEZTERM_PANE"
-  elif [[ -n "${KITTY_WINDOW_ID:-}" ]] && command -v kitten >/dev/null 2>&1; then
-    backend=kitty; manager="$KITTY_WINDOW_ID"
-  elif [[ -n "${WT_SESSION:-}" ]] && wt_cmd="$(squad_find_wt)" && [[ -n "$wt_cmd" ]]; then
-    backend=wt; manager="$WT_SESSION"
-  elif [[ -n "${ITERM_SESSION_ID:-}" ]] && command -v "$osascript_command" >/dev/null 2>&1; then
-    backend=iterm; manager="${ITERM_SESSION_ID#*:}"
-  elif [[ -n "${SQUAD_DEVKIT_GHOSTTY_TERMINAL:-}" ]] && command -v "$osascript_command" >/dev/null 2>&1; then
-    backend=ghostty; manager="$SQUAD_DEVKIT_GHOSTTY_TERMINAL"
+  local backend="" manager=""
+  read -r backend manager <<<"$(squad_panes_detect_backend "$workspace")" || true
+  if [[ "$backend" == herdr_app && -z "$manager" ]]; then
+    echo "squad-worker: Herdr desktop terminal (${HC_TERMINAL_ID:-unknown}) could not be resolved to a unique local pane; fix the terminal or use tmux" >&2
+    [[ "$required" != required ]] && return 0
+    return 1
   fi
 
   if [[ "$backend" == zellij && "$required" == required ]]; then
@@ -577,7 +614,11 @@ squad_panes_dashboard() {
       "$osascript_command" -e "tell application \"Terminal\" to do script \"exec $quoted\"" >/dev/null 2>&1 || return 0
       ;;
     *)
-      [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || return 0
+      if [[ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+        echo "squad-worker: no split or dashboard window available in ${TERM_PROGRAM:-this terminal}; run inside tmux to see worker monitors" >&2
+        : >"$marker"
+        return 0
+      fi
       if command -v x-terminal-emulator >/dev/null 2>&1; then
         x-terminal-emulator -e "$dashboard_script" >/dev/null 2>&1 &
       elif command -v gnome-terminal >/dev/null 2>&1; then
@@ -589,6 +630,8 @@ squad_panes_dashboard() {
       elif command -v xterm >/dev/null 2>&1; then
         xterm -e "$dashboard_script" >/dev/null 2>&1 &
       else
+        echo "squad-worker: no terminal emulator found for the worker dashboard; run inside tmux to see worker monitors" >&2
+        : >"$marker"
         return 0
       fi
       ;;

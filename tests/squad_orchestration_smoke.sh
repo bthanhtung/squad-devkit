@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export TZ=UTC
+# TERM unset means a dumb terminal to the view; cases that need one set it themselves.
+export TERM=xterm-256color
 
 if [[ -z "${TEST_SIGHUP_RESET:-}" ]] && command -v perl >/dev/null 2>&1; then
   export TEST_SIGHUP_RESET=1
@@ -807,6 +809,44 @@ for lay in list graph pipeline tree; do
     assert_max_width "$w_out" "$cols" "$lay COLUMNS=$cols"
   done
 done
+
+# Terminal fallbacks for every layout: ASCII glyphs (LANG=C SQUAD_ASCII=1), NO_COLOR even when
+# colour is forced, and TERM=dumb (no ESC byte at all), under macOS bash 3.2 as well.
+for lay in list graph g2 cards pipeline tree; do
+  for cols in 20 45 80 140; do
+    label="$lay COLUMNS=$cols"
+    ascii_out="$(env -u LC_ALL -u LC_CTYPE LANG=C SQUAD_ASCII=1 COLUMNS="$cols" LINES=40 /bin/bash \
+      "$root/scripts/squad-orchestration.sh" --layout "$lay" --once --since "$since" "$workers_dir")"
+    assert_max_width "$ascii_out" "$cols" "ASCII $label"
+    if LC_ALL=C grep -q '[^ -~]' <<< "$ascii_out"; then
+      echo "FAIL (ASCII $label): non-ASCII byte in the frame:" >&2
+      LC_ALL=C grep -n '[^ -~]' <<< "$ascii_out" | head -5 >&2
+      exit 1
+    fi
+    nocolor_out="$(NO_COLOR=1 SQUAD_ORCHESTRATION_FORCE_COLOR=1 COLUMNS="$cols" LINES=40 \
+      "$root/scripts/squad-orchestration.sh" --layout "$lay" --once --since "$since" "$workers_dir")"
+    assert_max_width "$nocolor_out" "$cols" "NO_COLOR $label"
+    [[ "$nocolor_out" != *$'\033['*m* ]] || { echo "FAIL (NO_COLOR $label): SGR escape in the frame" >&2; exit 1; }
+    dumb_out="$(TERM=dumb COLUMNS="$cols" LINES=40 \
+      "$root/scripts/squad-orchestration.sh" --layout "$lay" --once --since "$since" "$workers_dir")"
+    assert_max_width "$dumb_out" "$cols" "TERM=dumb $label"
+    [[ "$dumb_out" != *$'\033'* ]] || { echo "FAIL (TERM=dumb $label): ESC byte in the frame" >&2; exit 1; }
+  done
+done
+
+# TERM=dumb live view: frames are printed one after another, with no escape at all.
+dumb_live="$tmp/dumb-live.out"
+TERM=dumb SQUAD_ORCHESTRATION_LIVE=1 SQUAD_ORCHESTRATION_HOLD=0 COLUMNS=80 LINES=30 \
+  "$root/scripts/squad-orchestration.sh" --layout list --since "$since" "$workers_dir" </dev/null >"$dumb_live" 2>&1 &
+dumb_pid=$!
+sleep 1.5
+kill "$dumb_pid" 2>/dev/null || true
+wait "$dumb_pid" 2>/dev/null || true
+[[ -s "$dumb_live" ]] || { echo "FAIL: TERM=dumb live view printed nothing" >&2; exit 1; }
+if LC_ALL=C grep -q $'\033' "$dumb_live"; then
+  echo "FAIL: TERM=dumb live view wrote an escape sequence" >&2
+  exit 1
+fi
 
 narrow_graph="$(COLUMNS=18 "$root/scripts/squad-orchestration.sh" --layout graph --once --since "$since" "$workers_dir")"
 assert_max_width "$narrow_graph" 18 "graph fallback COLUMNS=18"

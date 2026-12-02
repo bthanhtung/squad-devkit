@@ -21,7 +21,7 @@ class View:
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 0, 0))
         env = {k: v for k, v in os.environ.items() if not k.startswith('SQUAD_')}
-        env.update(SQUAD_ORCHESTRATION_HOLD='0', SQUAD_ORCHESTRATION_INTERVAL='1',
+        env.update(SQUAD_ORCHESTRATION_HOLD='0', SQUAD_ORCHESTRATION_INTERVAL='1', TERM='xterm-256color',
                    PATH=str(workspace / 'bin') + os.pathsep + env['PATH'])
         self.proc = subprocess.Popen(
             ['/bin/bash', str(ROOT / 'scripts/squad-orchestration.sh'),
@@ -240,6 +240,29 @@ with tempfile.TemporaryDirectory(prefix='orch-invalidation-') as tmp:
         while len((workspace / 'history-start').read_text().splitlines()) == previous:
             assert time.monotonic() < deadline, '10-second forced history refresh missing'
             view.frame(lambda _: True, 2)
+        view.quit()
+    finally:
+        view.close()
+
+# `o` cycles graph -> g2 -> cards -> pipeline -> tree -> list -> graph (fresh view).
+# The list layout collapses the all-done fixture under "(no plan)", so the cycle starts in graph.
+with tempfile.TemporaryDirectory(prefix='orch-o-') as tmp:
+    workspace = Path(tmp)
+    fixture(workspace, 2)
+    view = View(workspace, 'graph')
+    try:
+        print('o cycles layouts:', flush=True)
+        view.key(b'o', b'PLAN DAG', .6)
+        view.key(b'o', ' \u00b7 cards \u00b7 '.encode(), .6)
+        view.key(b'o', ' \u00b7 pipeline \u00b7 '.encode(), .6)
+        view.key(b'o', ' \u00b7 tree \u00b7 '.encode(), .6)
+        # "(no plan)" is also in other layouts' headers; only the list footer has "h history".
+        listing = view.key(b'o', b'h history', .6)
+        assert b'(no plan)' in listing
+        graph = view.key(b'o', b'> dev-0 ', .6)
+        assert ' · tree · '.encode() not in graph
+        view.key(b'jj', b'> dev-1 ', .6)
+        view.key(b'\x1b[A', b'> dev-0 ', .6)
         view.quit()
     finally:
         view.close()

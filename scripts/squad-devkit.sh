@@ -707,6 +707,21 @@ run_doctor() {
   elif [[ -z "${TMUX:-}" && "$term_prog" == "ghostty" ]] && command -v "$osascript_cmd" >/dev/null 2>&1; then
     pane_support="Ghostty (splits supported on launch)"
   fi
+  local detected_backend auto_tmux_reason
+  detected_backend="$(squad_panes_detect_backend "$PWD")"
+  if [[ -z "$detected_backend" && -z "${TMUX:-}" && "$term_prog" == ghostty ]] &&
+    command -v "$osascript_cmd" >/dev/null 2>&1; then
+    # The launcher resolves the Ghostty terminal id at start, so splits work there.
+    detected_backend=ghostty
+  fi
+  detected_backend="${detected_backend%% *}"
+  printf '  Split backend: %s\n' "${detected_backend:-none}"
+  if [[ "$detected_backend" == ghostty ]]; then
+    auto_tmux_reason='no (ghostty split backend)'
+  else
+    auto_tmux_reason="$(squad_panes_auto_tmux "$PWD")" || true
+  fi
+  printf '  Auto-tmux: %s\n' "$auto_tmux_reason"
   local notification_status="unavailable" notify_app="${SQUAD_DEVKIT_NOTIFY_APP:-${XDG_DATA_HOME:-$HOME/.local/share}/squad-devkit/SquadNotifier.app}"
   if [[ "${SQUAD_DEVKIT_NOTIFY:-1}" == 0 ]]; then
     notification_status='disabled (SQUAD_DEVKIT_NOTIFY=0)'
@@ -1245,8 +1260,6 @@ prepare_project() {
 ghostty_focused_terminal='tell application "Ghostty" to get id of focused terminal of selected tab of front window'
 
 if [[ "$backend" == here ]]; then
-  prepare_project
-  cd "$project_directory"
   if [[ -z "${TMUX:-}" ]]; then
     SQUAD_DEVKIT_ORCA_TERMINAL="$(squad_panes_orca_manager "$project_directory")"
     export SQUAD_DEVKIT_ORCA_TERMINAL
@@ -1256,7 +1269,28 @@ if [[ "$backend" == here ]]; then
     SQUAD_DEVKIT_GHOSTTY_TERMINAL="$("${SQUAD_DEVKIT_OSASCRIPT:-osascript}" -e "$ghostty_focused_terminal" 2>/dev/null || true)"
     export SQUAD_DEVKIT_GHOSTTY_TERMINAL
   fi
-  eval "exec $manager_command"
+  # Terminals without a split backend (Terminal.app, VS Code, Alacritty, ...) run
+  # the manager inside tmux so worker monitors can open beside it. Only for an
+  # interactive launch (tmux attach needs a terminal) unless SQUAD_DEVKIT_AUTO_TMUX=1.
+  auto_tmux_status=1
+  if [[ "${SQUAD_DEVKIT_AUTO_TMUX:-}" == 1 ]] || [[ -t 0 && -t 1 ]]; then
+    squad_panes_auto_tmux "$project_directory" >/dev/null && auto_tmux_status=0 || auto_tmux_status=$?
+  fi
+  if (( auto_tmux_status == 0 )); then
+    printf 'No split support in %s; starting the manager inside tmux session %s. Detach: Ctrl-a d\n' \
+      "${TERM_PROGRAM:-this terminal}" "$session_name"
+    backend=tmux
+  else
+    if (( auto_tmux_status == 2 )); then
+      tmux_install='your package manager'
+      squad_is_macos && tmux_install='brew install tmux'
+      printf 'No split support in %s: install tmux (%s) for worker monitors, or set SQUAD_DEVKIT_AUTO_TMUX=0\n' \
+        "${TERM_PROGRAM:-this terminal}" "$tmux_install" >&2
+    fi
+    prepare_project
+    cd "$project_directory"
+    eval "exec $manager_command"
+  fi
 fi
 
 if [[ "$backend" == ghostty ]]; then

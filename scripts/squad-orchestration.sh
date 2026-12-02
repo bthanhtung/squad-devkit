@@ -22,7 +22,7 @@ reloading_on_hup=0
 orca_self_closed=0
 reload_on_hup() {
   [[ -z "$saved_tty" ]] || stty "$saved_tty" 2>/dev/null || true
-  if [[ -t 1 ]]; then
+  if [[ -t 1 && "${TERM:-dumb}" != dumb ]]; then
     printf '\033[?2026l\033[?25h\033[0m\033[H\033[2J'
   fi
   export SQUAD_ORCHESTRATION_REEXEC=1
@@ -49,11 +49,23 @@ use_utf8_locale() {
       done
       ;;
   esac
-  [[ -n "$found" ]] || return 0
+  [[ -n "$found" ]] || return 1
   unset LC_ALL
   export LC_CTYPE="$found" LC_COLLATE=C
 }
-use_utf8_locale
+
+# ASCII glyphs (box +-|, spinner |/-\, checks v/x, arrows ^/v, bars # and .) replace the
+# Unicode ones on output when SQUAD_ASCII=1 or when no UTF-8 locale exists. LANG=C alone keeps
+# Unicode: panes started with LC_ALL=C usually still render it. SQUAD_ASCII=0 keeps Unicode.
+ascii_glyphs=0
+use_utf8_locale || ascii_glyphs=1
+case "${SQUAD_ASCII:-}" in
+  1) ascii_glyphs=1 ;;
+  0) ascii_glyphs=0 ;;
+esac
+# TERM=dumb or unset: no colour, no cursor addressing, frames printed one after another.
+dumb_term=0
+[[ "${TERM:-dumb}" != dumb ]] || dumb_term=1
 
 # Environment variables:
 #   SQUAD_ORCHESTRATION_LIVE=1    Keep live loop running even when stdout is not a TTY (for tests)
@@ -211,9 +223,11 @@ fi
 
 # Determine colour and animation flags once.
 use_color=0
-if [[ "${SQUAD_ORCHESTRATION_FORCE_COLOR:-}" == "1" ]]; then
+if [[ -n "${NO_COLOR:-}" ]]; then
+  use_color=0
+elif [[ "${SQUAD_ORCHESTRATION_FORCE_COLOR:-}" == "1" ]]; then
   use_color=1
-elif [[ -z "${NO_COLOR:-}" ]] && [[ -t 1 ]] && (( once == 0 )); then
+elif (( dumb_term == 0 )) && [[ -t 1 ]] && (( once == 0 )); then
   use_color=1
 fi
 
@@ -269,6 +283,36 @@ if (( use_color == 1 )); then
 fi
 
 SPINNER_GLYPHS=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+ELLIPSIS="…"
+if (( ascii_glyphs == 1 )); then
+  SPINNER_GLYPHS=('|' '/' '-' '\')
+  ELLIPSIS="..."
+fi
+# Truncation marker that fits in MAX columns (REPLY), its width in ELL_W.
+ellipsis_for() {
+  if (( ${#ELLIPSIS} <= $1 )); then REPLY="$ELLIPSIS"; else REPLY="${ELLIPSIS:0:$1}"; fi
+  ELL_W=${#REPLY}
+}
+
+# ascii_frame TEXT: TEXT with every glyph mapped to one ASCII column (REPLY), so widths that
+# were measured on the Unicode text still hold. Unknown wide characters become "??", zero
+# width ones vanish and any other non-ASCII character becomes "?".
+ascii_frame() {
+  local s="$1"
+  if [[ "$s" != *[^$'\001'-$'\177']* ]]; then REPLY="$s"; return; fi
+  s="${s//[─═]/-}"; s="${s//[│║]/|}"
+  s="${s//[┌┐└┘╔╗╚╝╭╮╰╯├┤┬┴┼]/+}"
+  s="${s//✓/v}"; s="${s//[✗×]/x}"; s="${s//[●◆•]/*}"; s="${s//○/o}"; s="${s//■/#}"
+  s="${s//[▶▸›→↳]/>}"; s="${s//[◀⏎]/<}"; s="${s//▲/^}"; s="${s//▼/v}"
+  s="${s//·/.}"; s="${s//…/.}"; s="${s//[—–]/-}"; s="${s//⏸/=}"; s="${s//⚠/!}"; s="${s//§/>}"
+  local slash='/' backslash='\'
+  s="${s//[⠋⠼]/|}"; s="${s//[⠙⠴]/$slash}"; s="${s//[⠹⠦⠇]/-}"; s="${s//[⠸⠧⠏]/$backslash}"
+  if [[ "$s" == *[^$'\001'-$'\177']* ]]; then
+    # shellcheck disable=SC2295 # the class variables are glob patterns on purpose
+    s="${s//$DW_ZERO/}"; s="${s//$DW_WIDE/??}"; s="${s//[^$'\001'-$'\177']/?}"
+  fi
+  REPLY="$s"
+}
 
 # Pre-build padding buffers to avoid per-cell subshells.
 printf -v SPACES_PAD '%*s' 300 ''
@@ -441,11 +485,11 @@ trunc_str() {
   local s="$REPLY" max_w="$2"
   display_width "$s"
   if (( DW > max_w )); then
-    if (( max_w > 1 )); then
-      cut_cols "$s" $(( max_w - 1 ))
-      REPLY="${REPLY}…"
-    elif (( max_w == 1 )); then
-      REPLY="…"
+    if (( max_w > 0 )); then
+      ellipsis_for $(( max_w > 1 ? max_w - 1 : 1 ))
+      local ell="$REPLY"
+      cut_cols "$s" $(( max_w - ELL_W ))
+      REPLY="${REPLY}${ell}"
     else
       REPLY=""
     fi
@@ -481,8 +525,10 @@ clamp_line() {
     if (( DW <= cols )); then
       REPLY="$orig"
     else
-      cut_cols "$line" $(( cols - 1 ))
-      REPLY="${REPLY}…"
+      ellipsis_for $(( cols > 1 ? cols - 1 : 1 ))
+      local ell="$REPLY"
+      cut_cols "$line" $(( cols - ELL_W ))
+      REPLY="${REPLY}${ell}"
     fi
     return
   fi
@@ -507,8 +553,10 @@ clamp_line() {
       res+="$pre"
       w=$(( w + DW ))
     else
-      cut_cols "$pre" $(( cols - w - 1 ))
-      res+="${REPLY}…"
+      ellipsis_for $(( cols - w > 1 ? cols - w - 1 : 1 ))
+      local ell="$REPLY"
+      cut_cols "$pre" $(( cols - w - ELL_W ))
+      res+="${REPLY}${ell}"
       cut=1
     fi
   done
@@ -6410,7 +6458,7 @@ render_cached_frame() {
   local step=0 spin_idx=0
   if (( use_anim == 1 )); then
     step=$(( fnum % 4 ))
-    spin_idx=$(( fnum % 10 ))
+    spin_idx=$(( fnum % ${#SPINNER_GLYPHS[@]} ))
   fi
   local tpl="${FRAME_TPL[$step]}" row_w row_text
   if [[ "$layout" == list && "$tpl" == *@@LIST_ROW_* ]]; then
@@ -6432,9 +6480,22 @@ render_cached_frame() {
   REPLY="$tpl"
 }
 
+# Glyph mapping for ASCII terminals, applied to the finished frame (REPLY).
+output_frame() {
+  if (( ascii_glyphs == 1 )); then ascii_frame "$1"; else REPLY="$1"; fi
+}
+
 # Row separators and animation markers are bytes; avoid multibyte pattern scans.
+# A dumb terminal gets no escapes: each changed frame is printed after a blank line.
 draw_live_frame() {
   local LC_ALL=C frame="$1" line output="" frame_rows=0 frame_tail=""
+  if (( dumb_term == 1 )); then
+    [[ "$frame" != "${LAST_DUMB_FRAME:-}" ]] || return 0
+    LAST_DUMB_FRAME="$frame"
+    printf '\n%s' "$frame"
+    [[ "$frame" == *$'\n' ]] || printf '\n'
+    return 0
+  fi
   frame="${frame%$'\n'}"
   while IFS= read -r line || [[ -n "$line" ]]; do
     (( frame_rows == 0 )) || output+=$'\n'
@@ -6465,6 +6526,7 @@ details_open=0
 g2_attention_only=0
 stop_pending=""
 action_message=""
+keys_hint=""
 question_seen=()
 questions_initialized=0
 notification_start="${SQUAD_ORCHESTRATION_NOW:-$(date +%s)}"
@@ -6750,6 +6812,7 @@ build_frame_templates() {
   text="$action_message"
   [[ -z "$stop_pending" ]] || text="Stop $stop_pending? y/n"
   if [[ -n "$text" ]]; then trunc_str "$text" "$columns"; footer+="$REPLY"$'\n'; fi
+  if [[ -n "$keys_hint" ]]; then trunc_str "$keys_hint" "$columns"; footer+="${dim}${REPLY}${reset}"$'\n'; fi
   for n in 0 1 2 3; do FRAME_TPL[$n]+="$footer"; done
   clamp_frame_templates "$columns"
 }
@@ -6784,6 +6847,7 @@ if (( once == 1 )) || { [[ ! -t 1 ]] && [[ "${SQUAD_ORCHESTRATION_LIVE:-0}" != 1
       render_cached_frame "$forced_frame"
     done
   fi
+  output_frame "$REPLY"
   printf '%s' "$REPLY"
   if [[ "${SQUAD_ORCHESTRATION_REEXEC:-0}" != 1 && -n "${SQUAD_WORKER_MONITOR_READY:-}" ]]; then
     printf '%s\n' "$$" >"$SQUAD_WORKER_MONITOR_READY"
@@ -6862,7 +6926,7 @@ try_auto_close() {
 
   [[ -z "$saved_tty" ]] || stty "$saved_tty" 2>/dev/null || true
 
-  if [[ -t 1 ]]; then
+  if [[ -t 1 ]] && (( dumb_term == 0 )); then
     printf '\033[?2026l\033[?25h\033[0m\033[H\033[2J'
     clear 2>/dev/null || true
   fi
@@ -6933,6 +6997,8 @@ if [[ -t 0 ]] && (( BASH_VERSINFO[0] < 4 )) && [[ "$frame_delay" == *.* ]]; then
   if [[ -n "$saved_tty" ]]; then
     stty -icanon -echo 2>/dev/null || true
   fi
+  # Bash 3.2 has no sub-second `read -t`; keys use perl's select, so without perl the view is read-only.
+  command -v perl >/dev/null 2>&1 || keys_hint="keys need bash 4+ or perl"
 fi
 
 first_frame=1
@@ -7009,6 +7075,7 @@ while true; do
   draw_fnum="${SQUAD_ORCHESTRATION_FRAME:-$frame_counter}"
   [[ "$draw_fnum" =~ ^[0-9]+$ ]] || draw_fnum="$frame_counter"
   render_cached_frame "$draw_fnum"
+  output_frame "$REPLY"
   draw_live_frame "$REPLY"
 
   if (( first_frame == 1 )); then
@@ -7125,6 +7192,18 @@ while true; do
           ;;
         c|C)
           layout="cards"
+          need_template_rebuild=1
+          subframe=0
+          ;;
+        o|O)
+          case "$layout" in
+            list)     layout="graph" ;;
+            graph)    layout="g2" ;;
+            g2)       layout="cards" ;;
+            cards)    layout="pipeline" ;;
+            pipeline) layout="tree" ;;
+            *)        layout="list" ;;
+          esac
           need_template_rebuild=1
           subframe=0
           ;;

@@ -716,6 +716,8 @@ Use `j`/`k` or the arrow keys to select a worker and `i` to toggle details; `Esc
 
 `PAGER` must be a single executable name or path; embedded arguments such as `PAGER='less -R'` are unsupported.
 
+`python3 scripts/squad-tui.py --layout dash` (also with `--snapshot`) shows a dashboard layout: worker roster, the manager's task checklist and context, one lane per worker role, an estimate of how many tokens workers read compared with what reaches the manager through their reports, a session log and a status line. The default `--layout classic` is unchanged; press `l` to switch layouts while it runs.
+
 When all workers in scope finish (or when no workers are running in scope), the orchestration pane automatically counts down and closes itself after `SQUAD_ORCHESTRATION_HOLD` seconds (falls back to `SQUAD_WORKER_PANE_HOLD`, default 60s; `0` disables auto-close). During countdown, the footer shows the remaining time (`closing in 42s · p keep · ⏎ close` or `Nothing running · closing in ...` when empty). Press `p` to pin the pane and stop auto-close (`pinned · q quit`), or press Enter to close immediately. If a worker starts running again, the countdown resets automatically.
 
 To open one live monitor pane per worker instead (the first worker to the manager's right, later workers stacked below the previous one), pass `squad-devkit --view panes`, set `SQUAD_WORKER_VIEW=panes`, or add `view=panes` to `~/.config/squad-devkit/config`. Standalone `squad-worker` runs default to `panes`. `squad-devkit --doctor` reports the active view and its source (`flag`, `env`, `config`, or `default`).
@@ -766,7 +768,26 @@ visually unobscured (for example if a pane is zoomed or covered by an overlay);
 local Herdr desktop 3-worker splits are verified via `herdr-app ls` and frame
 capture.
 
-For independent panes in macOS Terminal.app, launch `squad-devkit --tmux`.
+### Terminal support
+
+| Terminal | Worker monitors |
+|---|---|
+| tmux, Orca, Herdr, WezTerm, Kitty, Windows Terminal, iTerm2, Ghostty | native split next to the manager (table above) |
+| Terminal.app, VS Code, Alacritty, Warp, and any other terminal without a split backend | `squad-devkit --here` starts the manager inside tmux (`No split support in <terminal>; starting the manager inside tmux session <name>. Detach: Ctrl-a d`) |
+| the same, without tmux installed | manager runs in place; one line says how to install tmux |
+
+Auto-tmux applies only to interactive launches (stdin and stdout are a
+terminal) outside tmux. `squad-devkit --doctor` shows the detected split
+backend and `Auto-tmux: yes/no (reason)`.
+
+| Variable | Effect |
+|---|---|
+| `SQUAD_DEVKIT_AUTO_TMUX=0` | never auto-start tmux; run the manager in place |
+| `SQUAD_DEVKIT_AUTO_TMUX=1` | auto-start tmux even when stdin or stdout is not a terminal |
+| `NO_COLOR=1` | monitors and dashboards print without colour |
+| `SQUAD_ASCII=1` | monitors and dashboards use ASCII instead of box-drawing and symbol glyphs |
+
+To force tmux in any terminal, launch `squad-devkit --tmux`.
 
 Manager workers require a confirmed split and rendered monitor before the engine starts; disabled panes or split failures fail the run and notify the manager. Use tmux when the terminal cannot split. Standalone workers retain best-effort behavior.
 

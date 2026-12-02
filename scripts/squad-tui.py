@@ -5,20 +5,102 @@ Reads .squad/messages.db (SQLite) and renders a flow-style orchestration view
 inspired by the Claude Code subagent/swarm diagram.
 
 Usage:
-  python3 scripts/squad-tui.py [--db .squad/messages.db] [--interval 1.0] [--snapshot]
+  python3 scripts/squad-tui.py [--db .squad/messages.db] [--interval 1.0] [--snapshot] [--layout classic|dash]
+
+Keys: q quit, r refresh, ↑/↓ scroll, l toggle the classic/dash layout.
+
+Environment: NO_COLOR (non-empty) or TERM=dumb disables colour; SQUAD_ASCII=1 forces ASCII
+glyphs (default: ASCII when the locale is not UTF-8), SQUAD_ASCII=0 forces Unicode.
+Without a usable terminal (not a tty, TERM unset/dumb, curses fails) the live view
+falls back to printing a text snapshot every --interval seconds.
 """
 
 import argparse
 import curses
 import datetime
 import json
+import locale
 import re
 import os
+import shutil
+import signal
 import sqlite3
 import sys
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+MIN_WIDTH = 20
+
+
+def locale_is_utf8() -> bool:
+    try:
+        locale.setlocale(locale.LC_ALL, "")
+    except locale.Error:
+        pass
+    # Python coerces the C/POSIX locale to UTF-8 (PEP 538/540/686), so the interpreter's
+    # encoding says nothing about what the terminal accepts. Read the user's locale
+    # variables instead, ignoring an LC_CTYPE that the coercion itself set.
+    lc_all, lc_ctype, lang = (os.environ.get(name, "") for name in ("LC_ALL", "LC_CTYPE", "LANG"))
+    coerced = lc_ctype in ("C.UTF-8", "C.utf8", "UTF-8") and lang in ("", "C", "POSIX")
+    name = lc_all or ("" if coerced else lc_ctype) or lang
+    return bool(re.search(r"utf-?8", name, re.IGNORECASE))
+
+
+def detect_ascii() -> bool:
+    forced = os.environ.get("SQUAD_ASCII", "")
+    if forced in ("0", "1"):
+        return forced == "1"
+    return not locale_is_utf8()
+
+
+ASCII = detect_ascii()
+# Width-preserving ASCII replacements (one column each) for the glyphs the canvases draw.
+ASCII_GLYPHS = str.maketrans({
+    "┌": "+", "┐": "+", "└": "+", "┘": "+", "├": "+", "┬": "+", "┴": "+", "─": "-", "│": "|",
+    "✓": "v", "✗": "x", "↑": "^", "↓": "v", "→": ">", "·": "-", "—": "-", "≈": "~", "»": ">", "«": "<",
+    "■": "#", "●": "*", "█": "#", "░": ".", "▏": "#", "…": ".",
+})
+
+
+def disp_width(s: str) -> int:
+    if s.isascii():
+        return len(s)
+    return sum(0 if unicodedata.combining(ch) else 2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in s)
+
+
+def cut(s: str, width: int) -> str:
+    """Longest prefix of s whose display width is at most width."""
+    if disp_width(s) <= width:
+        return s
+    used = 0
+    for i, ch in enumerate(s):
+        used += disp_width(ch)
+        if used > width:
+            return s[:i]
+    return s
+
+
+def pad(s: str, width: int) -> str:
+    return s + " " * max(0, width - disp_width(s))
+
+
+def ellipsize(s: str, width: int) -> str:
+    if width <= 0:
+        return ""
+    if disp_width(s) <= width:
+        return s
+    mark = "..." if ASCII else "…"
+    return cut(s, width) if width <= len(mark) else cut(s, width - len(mark)) + mark
+
+
+def asciify(text: str) -> str:
+    """In ASCII mode, make text ASCII-only without changing its display width."""
+    if not ASCII or text.isascii():
+        return text
+    text = text.translate(ASCII_GLYPHS)
+    return "".join(ch if ch.isascii() else "?" * disp_width(ch) for ch in text)
 
 
 def connect_db(db_path: str) -> Optional[sqlite3.Connection]:
@@ -204,14 +286,7 @@ def fmt_ts(ts: int) -> str:
 
 
 def trunc(s: str, width: int) -> str:
-    s = " ".join((s or "").split())
-    if width <= 0:
-        return ""
-    if len(s) <= width:
-        return s
-    if width <= 1:
-        return s[:width]
-    return s[: width - 1] + "…"
+    return ellipsize(" ".join((s or "").split()), width)
 
 
 def dashboard_lines(state: Dict[str, Any], db_path: str) -> List[Tuple[str, int]]:
@@ -237,17 +312,260 @@ def dashboard_lines(state: Dict[str, Any], db_path: str) -> List[Tuple[str, int]
     return lines
 
 
-def render_snapshot(state: Dict[str, Any], width: int = 92, db_path: str = ".squad/messages.db") -> str:
-    return "\n".join("".join(text for text, _ in row).rstrip() for row in dashboard_canvas(state, db_path, width))
+def build_canvas(state: Dict[str, Any], db_path: str, width: int, frame: int = 0, layout: str = "classic") -> List[List[Tuple[str, int]]]:
+    if width < MIN_WIDTH:
+        return [[(cut("terminal too narrow", max(0, width)), 0)]]
+    canvas = dash_canvas if layout == "dash" else dashboard_canvas
+    return canvas(state, db_path, width, frame)
+
+
+def render_snapshot(state: Dict[str, Any], width: int = 92, db_path: str = ".squad/messages.db", layout: str = "classic") -> str:
+    return "\n".join(asciify("".join(text for text, _ in row).rstrip()) for row in build_canvas(state, db_path, width, layout=layout))
 
 
 def safe_add(stdscr: Any, y: int, x: int, text: str, attr: int = 0) -> None:
     height, width = stdscr.getmaxyx()
     if 0 <= y < height and 0 <= x < width - 1:
         try:
-            stdscr.addstr(y, x, text[:width - x - 1], attr)
+            stdscr.addstr(y, x, asciify(cut(text, width - x - 1)), attr)
         except curses.error:
             pass
+
+
+def panel(title: str, rows: List[Tuple[str, int]], w: int) -> List[List[Tuple[str, int]]]:
+    rows = rows or [("(none recorded)", 0)]
+    top = "┌ " + trunc(title, w - 4) + " "
+    result = [[(top + "─" * max(0, w - disp_width(top) - 1) + "┐", 1)]]
+    for text, color in rows:
+        text = text if disp_width(text) <= w - 4 else trunc(text, w - 4)
+        result.append([("│ ", 1), (text, color), (" " * (w - 3 - disp_width(text)) + "│", 1)])
+    result.append([("└" + "─" * (w - 2) + "┘", 1)])
+    return result
+
+
+def combine(panels: List[List[List[Tuple[str, int]]]], widths: List[int]) -> List[List[Tuple[str, int]]]:
+    height = max(map(len, panels))
+    return [sum((p[y] if y < len(p) else [(" " * w, 0)] for p, w in zip(panels, widths)), []) for y in range(height)]
+
+
+RUNNING_STATES = ("running", "active", "in_progress")
+FINISHED_STATES = ("done", "completed", "success", "passed", "failed", "error", "lost", "stopped", "cancelled")
+FAILED_STATES = ("failed", "error", "lost", "stopped", "cancelled")
+ROLE_ORDER = ("scout", "researcher", "dev", "ui-ux", "tester", "reviewer", "security", "other")
+ROLE_COLORS = {"manager": 1, "scout": 3, "researcher": 3, "dev": 2, "ui-ux": 2, "security": 2, "tester": 4, "reviewer": 4, "other": 5}
+SPINNER = "|/-\\"
+VERBS = (("spawn", r"\b(?:spawn|start)"), ("read", r"\b(?:read|grep|search)"), ("patch", r"\b(?:patch|edit|diff)"),
+         ("verify", r"\b(?:verif|test)"), ("done", r"\b(?:done|complete|merged)"), ("fail", r"\bfail"))
+
+
+def role_key(role: Any) -> str:
+    value = str(role or "").lower()
+    if "scout" in value:
+        return "scout"
+    if "research" in value:
+        return "researcher"
+    if value.startswith(("ui", "ux")):
+        return "ui-ux"
+    if "dev" in value:
+        return "dev"
+    if "test" in value or value == "verify":
+        return "tester"
+    if "review" in value:
+        return "reviewer"
+    if "secur" in value:
+        return "security"
+    return "other"
+
+
+def clip(text: str, width: int) -> str:
+    return ellipsize(text, width)
+
+
+def fit(runs: List[Tuple[str, int]], width: int) -> List[Tuple[str, int]]:
+    result, used = [], 0
+    for text, color in runs:
+        text = clip(text, width - used)
+        if not text:
+            break
+        result.append((text, color))
+        used += disp_width(text)
+    return result
+
+
+def box(title: str, rows: List[List[Tuple[str, int]]], w: int, color: int = 1) -> List[List[Tuple[str, int]]]:
+    rows = rows or [[("(none recorded)", 0)]]
+    frame = panel(title, [("", 0)] * len(rows), w)
+    result = [[(frame[0][0][0], color)]]
+    for runs in rows:
+        body = fit(runs, w - 4)
+        result.append([("│ ", color)] + body + [(" " * (w - 3 - sum(disp_width(t) for t, _ in body)) + "│", color)])
+    result.append([(frame[-1][0][0], color)])
+    return result
+
+
+def bar(value: float, total: float, w: int) -> str:
+    if w <= 0:
+        return ""
+    filled = round(w * min(1.0, value / total)) if total > 0 and value > 0 else 0
+    if value > 0 and filled == 0:
+        return "▏" + " " * (w - 1)
+    return "█" * filled + "░" * (w - filled)
+
+
+def report_text_tokens(run: Dict[str, Any]) -> int:
+    status_file = str(run.get("status_file") or "")
+    path = status_file[: -len(".status")] + ".md" if status_file.endswith(".status") else str(run.get("report") or "")
+    if not path:
+        return 0
+    try:
+        with open(path, "rb") as source:
+            text = source.read(256 * 1024).decode("utf-8", errors="replace")
+    except OSError:
+        return 0
+    return len("".join(text.splitlines(keepends=True)[:40]).encode("utf-8")) // 4
+
+
+def dash_canvas(state: Dict[str, Any], db_path: str, width: int, frame: int = 0) -> List[List[Tuple[str, int]]]:
+    width = max(MIN_WIDTH, width)
+    stacked = width < 80  # narrow terminals stack the roster above the manager panel
+    spin = SPINNER[frame % len(SPINNER)]
+    agents, tasks, runs = state.get("agents") or [], state.get("tasks") or [], state.get("runs") or []
+    is_running = lambda run: str(run.get("state") or "").lower() in RUNNING_STATES
+
+    canvas: List[List[Tuple[str, int]]] = [fit([("SQUAD-DEVKIT · MANAGER DECIDES · WORKERS DIG", 1)], width)]
+    legend = [("■ manager · plans", 1), ("■ scout · searches", 3), ("■ dev · fixes", 2), ("■ tester/reviewer · verifies", 4)]
+    sep = "  " if sum(disp_width(t) for t, _ in legend) + 2 * (len(legend) - 1) <= width else " "
+    canvas.append(fit(sum(([(sep, 0), item] for item in legend), [])[1:], width))
+    if not state.get("exists"):
+        canvas += panel("DATABASE", [(f"Database not found: {db_path}", 2)], width)
+
+    # Roster and manager panel side by side.
+    roster, seen = [], set()
+    for run in runs:
+        model = run.get("model") or run.get("actual_model") or "?"
+        key = (role_key(run.get("role")), run.get("engine") or "?", model)
+        if key not in seen:
+            seen.add(key)
+            roster.append((run.get("role"), key))
+    left_w = width if stacked else max(30, width * 2 // 5)
+    right_w = width if stacked else width - left_w - 1
+    left_rows = []
+    for i, (raw, (key, engine, model)) in enumerate(roster):
+        name = raw if key == "other" and raw else key
+        left_rows.append([("└ " if i == len(roster) - 1 else "├ ", 1), (f"{name:<7} ", ROLE_COLORS[key]), (f"{engine}/{model}", 0)])
+    left_rows = left_rows or [[("no workers yet", 0)]]
+
+    leaders = [a for a in agents if "manager" in str(a.get("role") or "").lower()]
+    leader = leaders[0].get("id") if leaders else "manager"
+    any_running = any(is_running(run) for run in runs)
+    manager_state = "orchestrating" if any_running else "idle"
+    inner = right_w - 4
+    right_rows = [[(manager_state, 1)] + ([(f" [{spin}]", 1)] if any_running else [])]
+    for task in tasks[:6]:
+        status = str(task.get("status") or "").lower()
+        if status in ("done", "completed"):
+            mark, color = "✓", 4
+        elif status in ("in_progress", "running", "assigned"):
+            mark, color = spin, 2
+        else:
+            mark, color = " ", 0
+        arrow = clip(f"-> {task.get('assigned_to') or '(unassigned)'}", max(4, inner // 2))
+        title_room = max(4, inner - 4 - disp_width(arrow) - 1)
+        title = clip(" ".join(str(task.get("title") or task.get("id") or "?").split()), title_room)
+        right_rows.append([(f"[{mark}] ", color), (pad(title, title_room) + " ", 0), (arrow, color)])
+    if len(tasks) > 6:
+        right_rows.append([(f"+{len(tasks) - 6} more tasks", 0)])
+    context = state.get("manager_context")
+    suffix = f" {fmt_tokens(context) if context is not None else 'n/a'} tok"
+    right_rows.append([("main context ", 0), (bar(context or 0, 200_000, max(0, inner - 13 - len(suffix))), 1), (suffix, 0)])
+    if stacked:
+        canvas += box("workers", left_rows, width) + box(f"{leader} · main session", right_rows, width)
+    else:
+        height = max(len(left_rows), len(right_rows))
+        left_rows += [[("", 0)]] * (height - len(left_rows))
+        right_rows += [[("", 0)]] * (height - len(right_rows))
+        canvas += combine([box("workers", left_rows, left_w), [], box(f"{leader} · main session", right_rows, right_w)], [left_w, 1, right_w])
+
+    # Lanes: latest run per worker, grouped by role.
+    latest: Dict[Any, Dict[str, Any]] = {}
+    for run in runs:
+        latest.setdefault(run.get("worker_id") or run.get("run_name"), run)
+    lane_runs: Dict[str, List[Dict[str, Any]]] = {}
+    for run in latest.values():
+        lane_runs.setdefault(role_key(run.get("role")), []).append(run)
+    canvas.append([(clip(f"» {len(latest)} workers · each in its own context window «", width).center(width).rstrip(), 3)])
+    lane_bar = 14 if not stacked else max(3, min(14, width // 6))
+    for key in ROLE_ORDER:
+        group = list(reversed(lane_runs.get(key, [])))
+        if not group:
+            continue
+        models = list(dict.fromkeys(f"{r.get('engine') or '?'}/{r.get('model') or r.get('actual_model') or '?'}" for r in group))
+        def run_failed(run: Dict[str, Any]) -> bool:
+            value = str(run.get("state") or "").lower()
+            verify_failed = bool(run.get("verify")) and str(run.get("verify_exit")) != "0"
+            return value in FAILED_STATES or (value in FINISHED_STATES and verify_failed)
+
+        boxes = []
+        for run in group:
+            value = str(run.get("state") or "").lower()
+            if run_failed(run):
+                boxes.append(("[✗]", 6))
+            elif value in FINISHED_STATES:
+                boxes.append(("[✓]", 4))
+            elif value in RUNNING_STATES:
+                boxes.append((f"[{spin}]", ROLE_COLORS[key]))
+            else:
+                boxes.append(("[ ]", 0))
+        finished = [r for r in group if str(r.get("state") or "").lower() in FINISHED_STATES]
+        percent = len(finished) * 100 // len(group)
+        if finished:
+            last = max(finished, key=lambda r: timestamp(r.get("finished")) or 0)
+            name = last.get("worker_id") or last.get("run_name") or "?"
+            exit_code = last.get("verify_exit")
+            if str(last.get("state") or "").lower() in FAILED_STATES:
+                summary = [(f"✗ failed · {name}", 6)]
+            elif run_failed(last) or (exit_code not in (None, "") and str(exit_code) != "0"):
+                summary = [(f"✗ verify failed · {name}", 6)]
+            else:
+                summary = [("✓ ", 4), (result_line(last), 0)]
+        else:
+            summary = [("waiting" if any(is_running(r) for r in group) else "queued", 0)]
+        row = boxes + [("  ", 0), (bar(len(finished), len(group), lane_bar), ROLE_COLORS[key]), (f" {percent:>3}%  ", 0)] + summary
+        who = " · ".join(f"{r.get('worker_id') or r.get('run_name') or '?'} {r.get('state') or '?'}" for r in group)
+        canvas += box(f"{key} · {', '.join(models)}", [row, [(who, 5)]], width, ROLE_COLORS[key])
+
+    # Ratio of what workers read to what the manager receives.
+    workers_read = sum(int(r.get("tokens_in") or 0) + int(r.get("tokens_cached") or 0) for r in runs)
+    received = sum(report_text_tokens(r) for r in runs)
+    bar_w = max(0, width - 4 - 29)
+    ratio_rows = [[(f"{'workers read':<17} {fmt_tokens(workers_read) + ' tok':<10} ", 0), (bar(workers_read, workers_read, bar_w), 3)],
+                  [(f"{'manager received':<17} {fmt_tokens(received) + ' tok':<10} ", 0), (bar(received, workers_read, bar_w), 1)]]
+    if workers_read > 0 and received > 0:
+        ratio_rows.append([(f"≈ {round(workers_read / received)}x less in the manager's context than the workers read (est.)", 4)])
+    else:
+        ratio_rows.append([("no token data yet", 0)])
+    canvas += box("back to manager · summaries only", ratio_rows, width)
+
+    # Session log.
+    log = []
+    for ts, who, message, _ in events(state):
+        text = str(message).lower()
+        verb = next((name for name, pattern in VERBS if re.search(pattern, text)), "")
+        room = max(0, width - 4 - 7)
+        content = clip(f"{fmt_ts(ts)}  {str(who):<11} {' '.join(str(message).split())}", room)
+        log.append([(pad(content, room), 5),(verb.rjust(7), 6 if verb == "fail" else 3 if verb else 0)])
+    if state.get("error"):
+        log.append([(f"Database error: {state['error']}", 6)])
+    canvas += box("session log [stream: live]", log or [[("no events yet", 0)]], width)
+
+    # Status line.
+    verified = [r for r in runs if r.get("verify")]
+    passed = sum(1 for r in verified if str(r.get("verify_exit")) == "0")
+    status_line = [("manager ", 0), (f"[ {manager_state} ]", 1), ("  agents ", 0), (f"[ {sum(map(is_running, runs))} live ]", 2),
+                   ("  ctx ", 0), (f"[ {fmt_tokens(context) if context is not None else 'n/a'} ]", 3),
+                   ("  tests ", 0), (f"[ {passed}/{len(verified)} ✓ ]", 4 if passed == len(verified) else 6)]
+    canvas.append(fit(status_line, width))
+    return canvas
 
 
 def dashboard_canvas(state: Dict[str, Any], db_path: str, width: int, frame: int = 0) -> List[List[Tuple[str, int]]]:
@@ -283,27 +601,13 @@ def dashboard_canvas(state: Dict[str, Any], db_path: str, width: int, frame: int
             rows.append((f"{worker} · {state} · verify {verify} · scope {scope}", status(state)))
         return rows[:4] + [(f"+{len(rows) - 4} more", 0)] if len(rows) > 4 else rows or [("nothing to review", 0)]
 
-    def panel(title: str, rows: List[Tuple[str, int]], w: int) -> List[List[Tuple[str, int]]]:
-        rows = rows or [("(none recorded)", 0)]
-        top = "┌ " + trunc(title, w - 4) + " "
-        result = [[(top + "─" * max(0, w - len(top) - 1) + "┐", 1)]]
-        for text, color in rows:
-            text = text if len(text) <= w - 4 else trunc(text, w - 4)
-            result.append([("│ ", 1), (text, color), (" " * (w - 3 - len(text)) + "│", 1)])
-        result.append([("└" + "─" * (w - 2) + "┘", 1)])
-        return result
-
-    def combine(panels: List[List[List[Tuple[str, int]]]], widths: List[int]) -> List[List[Tuple[str, int]]]:
-        height = max(map(len, panels))
-        return [sum((p[y] if y < len(p) else [(" " * w, 0)] for p, w in zip(panels, widths)), []) for y in range(height)]
-
     context = state.get("manager_context")
     tier_colors = {"fast": 3, "balanced": 2, "strong": 1, "manager": 1, "other": 5}
     header = [f"workers (all runs): {fmt_tokens(state['tokens_in'])} in · {fmt_tokens(state['tokens_cached'])} cached · {fmt_tokens(state['tokens_out'])} out",
               f"manager context: {fmt_tokens(context) if context is not None else 'n/a'} · kept out of manager: {fmt_tokens(state['tokens_in'] + state['tokens_out'])}"]
-    canvas = [[(" SQUAD-DEVKIT ORCHESTRATION", 1)]]
+    canvas = [fit([(" SQUAD-DEVKIT ORCHESTRATION", 1)], width)]
     canvas += [[(trunc(line, width), 0)] for line in header]
-    canvas += [[(f"■ {tier}" + ("  " if tier != "manager" else ""), tier_colors[tier]) for tier in ("fast", "balanced", "strong", "manager")]]
+    canvas += [fit([(f"■ {tier}" + ("  " if tier != "manager" else ""), tier_colors[tier]) for tier in ("fast", "balanced", "strong", "manager")], width)]
     if not state["exists"]:
         return canvas + panel("DATABASE", [(f"Database not found: {db_path}", 2)], width)
     leader_rows = []
@@ -354,15 +658,15 @@ def dashboard_canvas(state: Dict[str, Any], db_path: str, width: int, frame: int
         suffix = f" · {fmt_tokens(tokens)} tok" if tokens > 0 else " · tokens at turn end" if running else ""
         if tokens == 0 and (failed or stopped) and result == "—":
             result = "no model usage"
-        if len(result) + len(suffix) <= available:
+        if disp_width(result) + len(suffix) <= available:
             result += suffix
         rows = panel(run.get('worker_id') or run.get('run_name') or 'unknown', [("", 0), (bar + clock, 4 if done else 6 if failed or stopped else tier), (result, 0)], w)
         tag = f"[{label}]"
-        rows[1] = [("│ ", 1), (heading, tier), (tag, 6 if failed or stopped else tier), (" " * max(0, w - 3 - len(heading) - len(tag)) + "│", 1)]
+        rows[1] = [("│ ", 1), (heading, tier), (tag, 6 if failed or stopped else tier), (" " * max(0, w - 3 - disp_width(heading) - len(tag)) + "│", 1)]
         return rows
     preview, remaining = task_rows[:4], task_rows[4:]
     if width >= 90:
-        left = max(22, width // 5, min(width // 3, max((len(text) + 4 for text, _ in leader_rows if " · idle " in text), default=0)))
+        left = max(22, width // 5, min(width // 3, max((disp_width(text) + 4 for text, _ in leader_rows if " · idle " in text), default=0)))
         flow_width = width - left
         center = flow_width // 2
         def centered(title: str, rows: List[Tuple[str, int]]) -> List[List[Tuple[str, int]]]:
@@ -423,9 +727,9 @@ def dashboard_canvas(state: Dict[str, Any], db_path: str, width: int, frame: int
     log = []
     for ts, who, message, tag in events(state):
         content = f"{fmt_ts(ts)}  {who}  {message}"
-        room = max(0, width - 4 - len(tag) - 1)
+        room = max(0, width - 4 - disp_width(tag) - 1)
         content = trunc(content, room)
-        log.append((content + " " * max(1, room + 1 - len(content)) + tag, 5))
+        log.append((content + " " * max(1, room + 1 - disp_width(content)) + tag, 5))
     if state.get("error"):
         log.append((f"Database error: {state['error']}", 6))
     canvas += panel("SESSION LOG", log, width)
@@ -453,19 +757,19 @@ def dashboard_canvas(state: Dict[str, Any], db_path: str, width: int, frame: int
     return canvas
 
 
-def draw_tui(stdscr: Any, state: Dict[str, Any], db_path: str, offset: int, frame: int = 0) -> int:
+def draw_tui(stdscr: Any, state: Dict[str, Any], db_path: str, offset: int, frame: int = 0, layout: str = "classic") -> int:
     stdscr.erase()
     height, width = stdscr.getmaxyx()
-    lines = dashboard_canvas(state, db_path, max(4, width - 1), frame)
+    lines = build_canvas(state, db_path, width - 1, frame, layout)
     visible = max(0, height - 1)
     offset = min(max(0, offset), max(0, len(lines) - visible))
     for y, row in enumerate(lines[offset:offset + visible]):
         x = 0
         for text, color in row:
-            attr = curses.color_pair(color) if color and curses.has_colors() else 0
+            attr = curses.color_pair(color) if color and COLOR else 0
             safe_add(stdscr, y, x, text, attr)
-            x += len(text)
-    safe_add(stdscr, height - 1, 0, f"q: quit  r: refresh  ↑/↓: scroll  {offset + 1}-{min(offset + visible, len(lines))}/{len(lines)}")
+            x += disp_width(text)
+    safe_add(stdscr, height - 1, 0, f"{offset + 1}-{min(offset + visible, len(lines))}/{len(lines)}  q: quit  r: refresh  l: layout  ↑/↓: scroll")
     stdscr.refresh()
     return offset
 
@@ -482,33 +786,107 @@ def manager_alive(pid: int) -> bool:
         return True
 
 
-def run_curses(stdscr: Any, db_path: str, interval: float) -> None:
+COLOR = False
+
+
+def color_allowed() -> bool:
+    return not os.environ.get("NO_COLOR") and os.environ.get("TERM", "") not in ("", "dumb")
+
+
+def setup_colors() -> bool:
+    """Initialise the colour pairs; False means draw everything with attribute 0."""
+    if not color_allowed():
+        return False
+    try:
+        if not curses.has_colors():
+            return False
+        curses.start_color()
+        if curses.COLORS < 8:
+            return False
+        try:
+            curses.use_default_colors()
+            background = -1
+        except curses.error:
+            background = curses.COLOR_BLACK
+        for pair, color in enumerate((curses.COLOR_MAGENTA, curses.COLOR_YELLOW, curses.COLOR_CYAN, curses.COLOR_GREEN, curses.COLOR_WHITE, curses.COLOR_RED), 1):
+            curses.init_pair(pair, color, background)
+        return True
+    except curses.error:
+        return False
+
+
+def manager_wrapper_pid() -> int:
+    manager = os.environ.get("SQUAD_DEVKIT_MANAGER_WRAPPER_PID", "")
+    if manager and (not manager.isascii() or not manager.isdigit() or int(manager) <= 0):
+        raise ValueError("invalid manager wrapper PID")
+    return int(manager) if manager else 0
+
+
+def mark_ready() -> None:
+    ready = os.environ.get("SQUAD_WORKER_MONITOR_READY")
+    if ready:
+        with open(ready, "w", encoding="utf-8") as marker:
+            marker.write(f"{os.getpid()}\n")
+
+
+def terminal_width() -> int:
+    return shutil.get_terminal_size((92, 24)).columns
+
+
+def _sigterm_to_interrupt(signum: int, frame: Any) -> None:
+    raise KeyboardInterrupt
+
+
+def install_stop_handlers() -> None:
+    """Make Ctrl-C and SIGTERM stop the live view cleanly.
+
+    A process started as a background job inherits SIGINT ignored, and Python then
+    skips its KeyboardInterrupt handler, so install it explicitly. SIGTERM raises
+    KeyboardInterrupt too, so curses.wrapper restores the terminal before exit 0.
+    """
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, _sigterm_to_interrupt)
+
+
+def run_plain(db_path: str, interval: float, layout: str = "classic") -> None:
+    """Live view without curses: print a snapshot every interval, frames separated by a blank line."""
+    install_stop_handlers()
+    manager_pid = manager_wrapper_pid()
+    first = True
+    try:
+        while manager_alive(manager_pid):
+            text = render_snapshot(fetch_state(db_path), terminal_width(), db_path, layout)
+            sys.stdout.write(("" if first else "\n") + text + "\n")
+            sys.stdout.flush()
+            if first:
+                mark_ready()
+                first = False
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        pass
+    except BrokenPipeError:
+        # The reader went away; point stdout at /dev/null so the exit-time flush stays quiet.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def run_curses(stdscr: Any, db_path: str, interval: float, layout: str = "classic") -> None:
     try:
         curses.curs_set(0)
     except curses.error:
         pass
     stdscr.keypad(True)
     stdscr.nodelay(True)
-    if curses.has_colors():
-        curses.start_color()
-        curses.use_default_colors()
-        for pair, color in enumerate((curses.COLOR_MAGENTA, curses.COLOR_YELLOW, curses.COLOR_CYAN, curses.COLOR_GREEN, curses.COLOR_WHITE, curses.COLOR_RED), 1):
-            curses.init_pair(pair, color, -1)
-    manager = os.environ.get("SQUAD_DEVKIT_MANAGER_WRAPPER_PID", "")
-    if manager and (not manager.isascii() or not manager.isdigit() or int(manager) <= 0):
-        raise ValueError("invalid manager wrapper PID")
-    manager_pid = int(manager) if manager else 0
-    ready = os.environ.get("SQUAD_WORKER_MONITOR_READY")
+    global COLOR
+    COLOR = setup_colors()
+    manager_pid = manager_wrapper_pid()
     state = fetch_state(db_path)
     offset = 0
     last_fetch = time.monotonic()
     last_frame = int(last_fetch * 4)
     if not manager_alive(manager_pid):
         return
-    offset = draw_tui(stdscr, state, db_path, offset)
-    if ready:
-        with open(ready, "w", encoding="utf-8") as marker:
-            marker.write(f"{os.getpid()}\n")
+    offset = draw_tui(stdscr, state, db_path, offset, layout=layout)
+    mark_ready()
     while manager_alive(manager_pid):
         ch = stdscr.getch()
         if ch in (ord("q"), ord("Q"), 27):
@@ -524,6 +902,10 @@ def run_curses(stdscr: Any, db_path: str, interval: float) -> None:
         elif ch in (curses.KEY_UP, ord("k")):
             offset -= 1
             redraw = True
+        elif ch in (ord("l"), ord("L")):
+            layout = "classic" if layout == "dash" else "dash"
+            offset = 0
+            redraw = True
         elif ch == curses.KEY_RESIZE:
             redraw = True
         frame = int(time.monotonic() * 4)
@@ -531,7 +913,7 @@ def run_curses(stdscr: Any, db_path: str, interval: float) -> None:
             redraw = True
         last_frame = frame
         if redraw:
-            offset = draw_tui(stdscr, state, db_path, offset, frame)
+            offset = draw_tui(stdscr, state, db_path, offset, frame, layout)
         time.sleep(0.05)
 
 
@@ -540,6 +922,7 @@ def main() -> int:
     parser.add_argument("--db", default=".squad/messages.db", help="Path to messages.db")
     parser.add_argument("--interval", type=float, default=1.0, help="Refresh interval in seconds")
     parser.add_argument("--snapshot", action="store_true", help="Print a single text snapshot and exit")
+    parser.add_argument("--layout", choices=("classic", "dash"), default="classic", help="Dashboard layout (key l toggles it live)")
     args = parser.parse_args()
 
     if args.interval <= 0:
@@ -547,10 +930,23 @@ def main() -> int:
 
     if args.snapshot:
         state = fetch_state(args.db)
-        print(render_snapshot(state, width=max(92, len(args.db) + 28), db_path=args.db))
+        columns = os.environ.get("COLUMNS", "")
+        # An explicit COLUMNS sets the width; otherwise keep the wide default so pipes get full lines.
+        width = int(columns) if columns.isascii() and columns.isdigit() and int(columns) > 0 else max(92, len(args.db) + 28)
+        print(render_snapshot(state, width=width, db_path=args.db, layout=args.layout))
         return 0
 
-    curses.wrapper(run_curses, args.db, args.interval)
+    term = os.environ.get("TERM", "")
+    if term in ("", "dumb") or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        run_plain(args.db, args.interval, args.layout)
+        return 0
+    install_stop_handlers()
+    try:
+        curses.wrapper(run_curses, args.db, args.interval, args.layout)
+    except curses.error:
+        run_plain(args.db, args.interval, args.layout)
+    except KeyboardInterrupt:
+        pass
     return 0
 
 
