@@ -132,10 +132,31 @@ send_msg() {
           [{text: "⏹ Dừng (Esc)", callback_data: ("act:esc:" + $alabel)},
            {text: "📋 /list", callback_data: "act:list"}]
         ]}
+      elif $akind == "opened" then
+        {inline_keyboard: [
+          [{text: "📄 Đọc màn hình", callback_data: ("act:read:" + $alabel)},
+           {text: "📋 /list", callback_data: "act:list"}],
+          [{text: "⏹ Dừng (Esc)", callback_data: ("act:esc:" + $alabel)},
+           {text: "🗑 Đóng tab", callback_data: ("act:askclose:" + $alabel)}]
+        ]}
+      elif $akind == "confirm_close" then
+        {inline_keyboard: [
+          [{text: "🗑 Xác nhận đóng", callback_data: ("act:closeyes:" + $alabel)},
+           {text: "✗ Hủy", callback_data: ("act:closeno:" + $alabel)}]
+        ]}
+      elif $akind == "worker" then
+        {inline_keyboard: [
+          [{text: "📄 Đọc màn hình", callback_data: ("act:read:" + $alabel)},
+           {text: "📋 /list", callback_data: "act:list"}]
+        ]}
       else null end;
+    def fmt_body:
+      if ($akind == "reply" or $akind == "waiting" or $akind == "worker") then
+        gsub("(?m)^(?<b>[•-] )(?<h>[^:\n]{2,48}:)"; "\(.b)<b>\(.h)</b>")
+      else . end;
     ((if $label == "" then "" else "<b>" + ($label | esc) + "</b>\n" end)
       + (if $prefix == "" then "" else ($prefix | esc) + " " end)
-      + ($text | esc)
+      + ($text | esc | fmt_body)
     | chunks(4000)) as $all
     | (markup) as $mk
     | range(0; $all | length) as $i
@@ -161,8 +182,59 @@ entry_key() {
   printf '%s' "$1" | squad_jq -r '(.key // (.pid | tostring))' 2>/dev/null
 }
 
+alias_file() { printf '%s/aliases.tsv\n' "$state_dir"; }
+
+alias_get() {
+  local key="$1" file
+  file="$(alias_file)"
+  [[ -f "$file" ]] || return 0
+  awk -F '\t' -v k="$key" '$1 == k { v = $2 } END { print v }' "$file" 2>/dev/null || true
+}
+
+alias_set() {
+  local key="$1" name="$2" file tmp
+  file="$(alias_file)"
+  (umask 077 && touch "$file") || return 1
+  tmp="$file.tmp.$$"
+  awk -F '\t' -v k="$key" '$1 != k' "$file" 2>/dev/null >"$tmp" || true
+  if [[ -n "$name" ]]; then
+    printf '%s\t%s\n' "$key" "$name" >>"$tmp"
+  fi
+  mv "$tmp" "$file"
+}
+
+herdr_context_hint() {
+  local pane_id="$1" agent="$2" title="$3" workspace="$4" raw prompt base
+  if [[ -n "$title" && "$title" != "$agent"* ]]; then
+    printf '%s' "$title" | squad_jq -Rr 'if length > 56 then .[0:55] + "…" else . end' 2>/dev/null || printf '%s' "$title"
+    return 0
+  fi
+  if [[ -n "$pane_id" ]] && command -v herdr >/dev/null 2>&1; then
+    raw="$(run_limited 1 herdr pane read "$pane_id" --source recent-unwrapped --lines 160 --format text || true)"
+    if [[ -n "$raw" ]]; then
+      prompt="$(tg_sanitize "$raw" 16000 | awk '
+        /^[[:space:]]*[❯>][[:space:]]+[^[:space:]]/ {
+          s = $0
+          sub(/^[[:space:]]*[❯>][[:space:]]+/, "", s)
+          sub(/^\[telegram\][[:space:]]*/, "", s)
+          gsub(/[[:space:]]+/, " ", s)
+          sub(/[[:space:]]+$/, "", s)
+          if (length(s) > 0 && s !~ /^\/(list|read|screen|key|help|name|rename)$/) last = s
+        }
+        END { print last }' | tr -d '\000-\037\177' |
+        squad_jq -Rr 'if length > 56 then .[0:55] + "…" else . end' 2>/dev/null || true)"
+      if [[ -n "$prompt" ]]; then
+        printf '> %s' "$prompt"
+        return 0
+      fi
+    fi
+  fi
+  base="${workspace##*/}"
+  [[ -z "$base" ]] || printf '(%s)' "$base"
+}
+
 load_managers() {
-  local line workspace seen_herdr=$'\n' pane_kind pane_id herdr_sock herdr_json
+  local line workspace seen_herdr=$'\n' pane_kind pane_id herdr_sock herdr_json tabs_json panes_json key custom
   managers=()
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
@@ -173,6 +245,14 @@ load_managers() {
       pane_id="$(printf '%s' "$line" | squad_jq -r '.pane.id // ""')"
       [[ -z "$pane_id" ]] || seen_herdr+="$pane_id"$'\n'
     fi
+    key="$(entry_key "$line")"
+    custom="$(alias_get "$key")"
+    if [[ -z "$custom" && "$pane_kind" == herdr && -n "${pane_id:-}" ]]; then
+      custom="$(alias_get "herdr:$pane_id")"
+    fi
+    if [[ -n "$custom" ]]; then
+      line="$(printf '%s' "$line" | squad_jq -c --arg a "$custom" '. + {orig_label: .label, label: $a}')"
+    fi
     managers+=("$line")
   done < <(tg_registry_list)
 
@@ -182,6 +262,10 @@ load_managers() {
     if [[ -S "$herdr_sock" || "${SQUAD_TELEGRAM_HERDR_DISCOVER:-}" == force ]]; then
       herdr_json="$(run_limited 2 herdr agent list || true)"
       if [[ -n "$herdr_json" ]]; then
+        tabs_json="$(run_limited 1 herdr tab list || true)"
+        [[ -n "$tabs_json" ]] && printf '%s' "$tabs_json" | squad_jq -e '.result.tabs' >/dev/null 2>&1 || tabs_json='{"result":{"tabs":[]}}'
+        panes_json="$(run_limited 1 herdr pane list || true)"
+        [[ -n "$panes_json" ]] && printf '%s' "$panes_json" | squad_jq -e '.result.panes' >/dev/null 2>&1 || panes_json='{"result":{"panes":[]}}'
         while IFS= read -r line || [[ -n "$line" ]]; do
           [[ -n "$line" ]] || continue
           pane_id="$(printf '%s' "$line" | squad_jq -r '.pane.id // ""')"
@@ -189,16 +273,29 @@ load_managers() {
           [[ "$seen_herdr" != *$'\n'"$pane_id"$'\n'* ]] || continue
           workspace="$(printf '%s' "$line" | squad_jq -r '.workspace // ""')"
           tg_workspace_excluded "$workspace" && continue
+          key="herdr:$pane_id"
+          custom="$(alias_get "$key")"
+          if [[ -n "$custom" ]]; then
+            line="$(printf '%s' "$line" | squad_jq -c --arg a "$custom" '. + {label: $a}')"
+          fi
           seen_herdr+="$pane_id"$'\n'
           managers+=("$line")
-        done < <(printf '%s' "$herdr_json" | squad_jq -c '
-          .result.agents[]?
+        done < <(printf '%s' "$herdr_json" | squad_jq -c --argjson tabs "$tabs_json" --argjson panes "$panes_json" '
+          (reduce ($tabs.result.tabs[]?) as $t ({}; .[$t.tab_id] = ($t.label // ""))) as $tabmap
+          | (reduce ($panes.result.panes[]?) as $p ({}; .[$p.pane_id] = ($p.label // ""))) as $panemap
+          | .result.agents[]?
           | select((.pane_id | type) == "string" and (.pane_id | length) > 0)
+          | ($panemap[.pane_id] // "") as $plbl
+          | ($tabmap[.tab_id // ""] // "") as $tlbl
+          | (if ($plbl | length) > 0 and ($plbl | test("^[0-9]+$") | not) then ($plbl | gsub("[[:space:]]+"; "-"))
+             elif ($tlbl | length) > 0 and ($tlbl | test("^[0-9]+$") | not) then ($tlbl | gsub("[[:space:]]+"; "-"))
+             else ("herdr/" + .pane_id) end) as $chosen
           | {
               key: ("herdr:" + .pane_id),
               pid: 0,
               source: "herdr-auto",
-              label: ("herdr/" + .pane_id),
+              label: $chosen,
+              orig_label: ("herdr/" + .pane_id),
               agent: (.agent // "agent"),
               status: (.agent_status // "unknown"),
               title: (.terminal_title_stripped // ""),
@@ -247,9 +344,11 @@ cmd_list() {
     if [[ "$source" == herdr-auto ]]; then
       agent="$(jf "$entry" '.agent // "agent"')"
       status="$(jf "$entry" '.status // "unknown"')"
-      title="$(jf "$entry" '.title // ""' | tr -d '\000-\037\177' | cut -c 1-60)"
-      if [[ -n "$title" && "$title" != "$agent"* ]]; then
-        text="$text$n. $label [$agent · $status] $title"$'\n'
+      title="$(jf "$entry" '.title // ""' | tr -d '\000-\037\177')"
+      local hint
+      hint="$(herdr_context_hint "$(jf "$entry" '.pane.id // ""')" "$agent" "$title" "$workspace")"
+      if [[ -n "$hint" ]]; then
+        text="$text$n. $label [$agent · $status] $hint"$'\n'
       else
         text="$text$n. $label [$agent · $status]"$'\n'
       fi
@@ -274,7 +373,8 @@ cmd_list() {
 # must match in full, so a dead proj/manager-1 never reaches proj/manager-10.
 found=""
 resolve_target() {
-  local target="$1" mode="${2:-}" key entry matches=0 exact=0 label hit="" exact_hit=""
+  local target="$1" mode="${2:-}" key entry matches=0 exact=0 label orig pane_id hit="" exact_hit=""
+  local t_low l_low o_low p_low
   found=""
   load_managers
   if [[ "$mode" != exact && "$target" =~ ^[0-9]+$ ]]; then
@@ -289,14 +389,28 @@ resolve_target() {
     reply "That manager is gone. Send /list."
     return 1
   fi
+  t_low="$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')"
   for entry in ${managers[@]+"${managers[@]}"}; do
     label="$(jf "$entry" .label)"
-    if [[ "$label" == "$target" ]]; then
+    orig="$(jf "$entry" '.orig_label // ""')"
+    pane_id="$(jf "$entry" '.pane.id // ""')"
+    if [[ "$label" == "$target" ]] || [[ -n "$orig" && "$orig" == "$target" ]] ||
+      [[ "$mode" != exact && -n "$pane_id" && "$pane_id" == "$target" ]]; then
       exact=$((exact + 1))
       exact_hit="$entry"
-    elif [[ "$mode" != exact && "$label" == "$target"* ]]; then
-      matches=$((matches + 1))
-      hit="$entry"
+      continue
+    fi
+    if [[ "$mode" != exact ]]; then
+      l_low="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')"
+      o_low="$(printf '%s' "$orig" | tr '[:upper:]' '[:lower:]')"
+      p_low="$(printf '%s' "$pane_id" | tr '[:upper:]' '[:lower:]')"
+      if [[ "$l_low" == "$t_low" ]] || [[ -n "$o_low" && "$o_low" == "$t_low" ]] || [[ -n "$p_low" && "$p_low" == "$t_low" ]]; then
+        exact=$((exact + 1))
+        exact_hit="$entry"
+      elif [[ "$l_low" == "$t_low"* ]] || [[ -n "$o_low" && "$o_low" == "$t_low"* ]]; then
+        matches=$((matches + 1))
+        hit="$entry"
+      fi
     fi
   done
   if ((exact == 1)); then
@@ -378,23 +492,88 @@ watch_herdr_pane() {
     >"$dir/$safe.watch" 2>/dev/null
 }
 
-# Extract a concise reply after the last [telegram] prompt line and strip TUI chrome.
+# Extract the clean assistant reply from a herdr pane (stripping TUI input box,
+# background task widgets, tool trace lines, and redundant indent) for Telegram.
 extract_herdr_summary() {
   local clean after
-  clean="$(tg_sanitize "${1:-}" 6000)"
+  clean="$(tg_sanitize "${1:-}" 16000)"
   after="$(printf '%s\n' "$clean" | awk '
-    { lines[NR] = $0; if (index($0, "[telegram]") > 0) last_prompt = NR }
+    function is_rule(s) { return (s ~ /^[[:space:]]*[─━═-]{8,}[[:space:]]*$/) }
+    function is_chrome(s) {
+      return (s ~ /^[[:space:]]*(esc to cancel|Type your message|Press .* to |⚠ squad-deck:|squad [0-9]+ running|\[Opus |\[Sonnet |\[Haiku |ctrl\+|shift\+tab)/ ||
+              s ~ /^[[:space:]]*● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\]/ ||
+              s ~ /^[[:space:]]*[❯>][[:space:]]*$/)
+    }
+    function is_tool(s) {
+      return (s ~ /^[[:space:]]*○ (Thought|Ran|Running|Read|Edited|Wrote|Checked|Listed|Searched|Updated|Called|Scheduled|Waiting)/ ||
+              s ~ /^[[:space:]]*● (Bash|Read|Edit|Write|Grep|Glob|Web|Task|\[[0-9]{2}:[0-9]{2}:[0-9]{2}\])/ ||
+              s ~ /^[[:space:]]*(⎿|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣻⣾⣽⣷⣯⣟⡿]|[0-9]+\/[0-9]+ steps)/ ||
+              s ~ /^[[:space:]]*[○●✓] [A-Z][a-z]+ .*\(ctrl\+o/)
+    }
+    { L[NR] = $0 }
     END {
-      start = (last_prompt > 0 ? last_prompt + 1 : (NR > 30 ? NR - 29 : 1))
-      for (i = start; i <= NR; i++) print lines[i]
-    }' | sed -E \
-      -e '/^[[:space:]]*$/d' \
-      -e '/^[[:space:]]*[─━═-]{8,}[[:space:]]*$/d' \
-      -e '/^[[:space:]]*[❯>][[:space:]]*$/d' \
-      -e '/^[[:space:]]*Type your message/d' \
-      -e '/^[[:space:]]*Press .* to /d' | tail -n 35)"
-  [[ -n "$after" ]] || after="(no new output captured — tap Đọc thêm)"
-  tg_sanitize "$after" 1800
+      # 1. Cut off bottom TUI input box + background task widget + status footer.
+      end = NR
+      scan_lo = (NR > 24 ? NR - 24 : 1)
+      for (i = NR; i >= scan_lo; i--) {
+        if (L[i] ~ /^[[:space:]]*[❯>][[:space:]]*$/) {
+          end = i - 1
+          if (end >= 1 && is_rule(L[end])) end--
+          break
+        }
+      }
+      while (end >= 1 && (L[end] ~ /^[[:space:]]*$/ || is_rule(L[end]) || is_chrome(L[end]))) end--
+
+      # 2. Locate the start of the latest turn (after the last user prompt line).
+      last_prompt = 0
+      for (i = 1; i <= end; i++) {
+        if (index(L[i], "[telegram]") > 0 || L[i] ~ /^[[:space:]]*[❯>] [^[:space:]]/) {
+          last_prompt = i
+        }
+      }
+      start = (last_prompt > 0 ? last_prompt + 1 : (end > 45 ? end - 44 : 1))
+      # If the user prompt wrapped onto subsequent indented lines right before a blank/tool line, skip them.
+      if (last_prompt > 0 && L[last_prompt] ~ /^[[:space:]]*[❯>] /) {
+        while (start <= end && L[start] ~ /^  [^•○●-]/ && L[start] !~ /^[[:space:]]*$/) start++
+      }
+
+      # 3. Collect clean prose after the last tool trace line in this turn.
+      last_tool = start - 1
+      for (i = start; i <= end; i++) {
+        if (is_tool(L[i])) last_tool = i
+      }
+      if (last_tool >= start && last_tool < end) {
+        # Only advance past tool lines if there is actual prose remaining after them.
+        has_prose = 0
+        for (i = last_tool + 1; i <= end; i++) {
+          if (L[i] !~ /^[[:space:]]*$/ && !is_rule(L[i]) && !is_chrome(L[i]) && !is_tool(L[i])) {
+            has_prose = 1; break
+          }
+        }
+        if (has_prose) start = last_tool + 1
+      }
+
+      # 4. Emit cleaned paragraphs & bullets with normalized indent and max 1 blank line.
+      blank = 1
+      skip_bg = 0
+      for (i = start; i <= end; i++) {
+        s = L[i]
+        if (s ~ /^[[:space:]]*● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\]/) { skip_bg = 1; continue }
+        if (skip_bg && s ~ /running[[:space:]]*$/) { skip_bg = 0; continue }
+        skip_bg = 0
+        if (is_rule(s) || is_chrome(s) || is_tool(s)) continue
+        sub(/^  /, "", s)
+        sub(/[[:space:]]+$/, "", s)
+        if (s == "") {
+          if (!blank) { print ""; blank = 1 }
+          continue
+        }
+        print s
+        blank = 0
+      }
+    }')"
+  [[ -n "$after" ]] || after="(chưa lấy được nội dung mới - bấm 📄 Đọc thêm)"
+  tg_sanitize "$after" 2200
 }
 
 check_herdr_watches() {
@@ -437,16 +616,13 @@ check_herdr_watches() {
     if [[ "$status" == idle || "$status" == done || "$status" == blocked ]] &&
       ((seen_working == 1 || seq > baseline_seq || now - sent_at >= 6)); then
       rm -f "$file"
-      raw="$(run_limited 3 herdr pane read "$pane_id" --source recent-unwrapped --lines 60 --format text || true)"
+      raw="$(run_limited 3 herdr pane read "$pane_id" --source recent-unwrapped --lines 140 --format text || true)"
       summary="$(extract_herdr_summary "$raw")"
       if [[ "$status" == blocked ]]; then
-        prefix="⏳ cần bạn duyệt:"
-        actions_spec="waiting:$label"
+        send_msg "$label · ⏳ Cần bạn duyệt" "" "$summary" "$label" "waiting:$label" || log "send-failed herdr-reply"
       else
-        prefix="✅ xong:"
-        actions_spec="reply:$label"
+        send_msg "$label · ✅ Xong" "" "$summary" "$label" "reply:$label" || log "send-failed herdr-reply"
       fi
-      send_msg "$label" "$prefix" "$summary" "$label" "$actions_spec" || log "send-failed herdr-reply"
       log "herdr-reply label=$label status=$status"
     fi
   done
@@ -537,18 +713,325 @@ resolve_current() {
   [[ -n "$current" ]] || return 1
   load_managers
   for candidate in ${managers[@]+"${managers[@]}"}; do
-    [[ "$(entry_key "$candidate")" == "$current" ]] && { found="$candidate"; return 0; }
+    if [[ "$(entry_key "$candidate")" == "$current" ]] ||
+      [[ "$current" == herdr:* && "$(jf "$candidate" '.pane.kind // ""')" == herdr && "herdr:$(jf "$candidate" '.pane.id // ""')" == "$current" ]]; then
+      found="$candidate"
+      return 0
+    fi
   done
   return 1
+}
+
+resolve_by_key() {
+  local want="$1" candidate
+  found=""
+  [[ -n "$want" ]] || return 1
+  load_managers
+  for candidate in ${managers[@]+"${managers[@]}"}; do
+    if [[ "$(entry_key "$candidate")" == "$want" ]] ||
+      [[ "$want" == herdr:* && "$(jf "$candidate" '.pane.kind // ""')" == herdr && "herdr:$(jf "$candidate" '.pane.id // ""')" == "$want" ]]; then
+      found="$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------- /new & /close
+
+# Map an allowlisted agent token to "<display_name>\t<launcher_command>".
+# Never interpolates user input into the launcher command.
+resolve_new_agent() {
+  local tok
+  tok="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$tok" in
+    squad | squad-devkit) printf 'squad-devkit\tsquad-devkit' ;;
+    agy) printf 'agy\tagy --dangerously-skip-permissions' ;;
+    agy-safe) printf 'agy\tagy' ;;
+    claude) printf 'claude\tclaude' ;;
+    claude-yolo) printf 'claude\tclaude --dangerously-skip-permissions' ;;
+    codex) printf 'codex\tcodex' ;;
+    opencode) printf 'opencode\topencode' ;;
+    grok) printf 'grok\tgrok' ;;
+    *) return 1 ;;
+  esac
+}
+
+new_project_roots() {
+  if [[ -n "${SQUAD_DEVKIT_PROJECT_ROOT:-}" ]]; then
+    printf '%s\n' "$SQUAD_DEVKIT_PROJECT_ROOT"
+    return 0
+  fi
+  local root
+  for root in "$HOME/Workspace" "$HOME/Projects" "$HOME/Developer" "$HOME/code" "$HOME/src"; do
+    [[ -d "$root" ]] && printf '%s\n' "$root"
+  done
+}
+
+# Resolve a project name or directory for /new. Sets resolved_dir; replies on error.
+resolved_dir=""
+resolve_new_project() {
+  local ref="$1" root marker candidate resolved seen="" search_name suffix_filter=""
+  local matches=() filtered=() m ref_low cand_low
+  resolved_dir=""
+  if [[ -z "$ref" || "$ref" == "-" || "$ref" == "." ]]; then
+    resolved_dir="${SQUAD_DEVKIT_GENERAL_WORKSPACE:-$HOME/.squad-devkit}"
+    mkdir -p "$resolved_dir" 2>/dev/null || { reply "Could not create general workspace."; return 1; }
+    resolved_dir="$(cd "$resolved_dir" && pwd -P)"
+    return 0
+  fi
+  if [[ "$ref" == *".."* ]]; then
+    reply "Invalid project path."
+    return 1
+  fi
+  if [[ "$ref" == "~" ]]; then
+    ref="${SQUAD_DEVKIT_GENERAL_WORKSPACE:-$HOME/.squad-devkit}"
+    mkdir -p "$ref" 2>/dev/null || true
+  elif [[ "$ref" == "~/"* ]]; then
+    ref="$HOME/${ref#\~/}"
+  fi
+  if [[ -d "$ref" ]]; then
+    resolved_dir="$(cd "$ref" && pwd -P)"
+    return 0
+  fi
+  search_name="$ref"
+  if [[ "$ref" == */* ]]; then
+    if [[ "$ref" == /* ]]; then
+      reply "Project directory does not exist: $ref"
+      return 1
+    fi
+    search_name="${ref##*/}"
+    suffix_filter="/$ref"
+  fi
+  ref_low="$(printf '%s' "$search_name" | tr '[:upper:]' '[:lower:]')"
+  while IFS= read -r root; do
+    [[ -n "$root" && -d "$root" ]] || continue
+    while IFS= read -r marker; do
+      [[ -n "$marker" ]] || continue
+      candidate="$(dirname "$marker")"
+      cand_low="$(printf '%s' "$(basename "$candidate")" | tr '[:upper:]' '[:lower:]')"
+      [[ "$cand_low" == "$ref_low" ]] || continue
+      resolved="$(cd "$candidate" && pwd -P 2>/dev/null)" || continue
+      case ":$seen:" in *":$resolved:"*) continue ;; esac
+      seen+=":$resolved"
+      matches+=("$resolved")
+    done < <(find "$root" -maxdepth 8 \
+      -type d \( -name node_modules -o -name .next -o -name .gradle \
+        -o -name target -o -name build -o -name dist -o -name .cache \) -prune \
+      -o -name .git \( -type d -o -type f \) -print -prune 2>/dev/null)
+  done < <(new_project_roots)
+  if ((${#matches[@]} == 0)); then
+    while IFS= read -r root; do
+      [[ -n "$root" && -d "$root" ]] || continue
+      while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] || continue
+        cand_low="$(printf '%s' "$(basename "$candidate")" | tr '[:upper:]' '[:lower:]')"
+        [[ "$cand_low" == "$ref_low" ]] || continue
+        resolved="$(cd "$candidate" && pwd -P 2>/dev/null)" || continue
+        case ":$seen:" in *":$resolved:"*) continue ;; esac
+        seen+=":$resolved"
+        matches+=("$resolved")
+      done < <(find "$root" -mindepth 1 -maxdepth 3 -type d \
+        \( -name node_modules -o -name .git -o -name .cache -o -name build -o -name dist \) -prune \
+        -o -type d -print 2>/dev/null)
+    done < <(new_project_roots)
+  fi
+  if [[ -n "$suffix_filter" ]]; then
+    local suf_low
+    suf_low="$(printf '%s' "$suffix_filter" | tr '[:upper:]' '[:lower:]')"
+    for m in ${matches[@]+"${matches[@]}"}; do
+      if [[ "$(printf '%s' "$m" | tr '[:upper:]' '[:lower:]')" == *"$suf_low" ]]; then
+        filtered+=("$m")
+      fi
+    done
+    matches=(${filtered[@]+"${filtered[@]}"})
+  fi
+  case "${#matches[@]}" in
+    0)
+      reply "Project '$ref' not found."
+      return 1
+      ;;
+    1)
+      resolved_dir="${matches[0]}"
+      return 0
+      ;;
+    *)
+      local list_msg="Multiple projects match '$ref'. Pass folder/name:"$'\n'
+      for m in "${matches[@]}"; do
+        list_msg="$list_msg- ${m#"$HOME/"}"$'\n'
+      done
+      reply "$list_msg"
+      return 1
+      ;;
+  esac
+}
+
+unique_tab_label() {
+  local base="$1" cand="$1" n=2 low entry elow clash
+  load_managers
+  while :; do
+    low="$(printf '%s' "$cand" | tr '[:upper:]' '[:lower:]')"
+    clash=0
+    for entry in ${managers[@]+"${managers[@]}"}; do
+      elow="$(jf "$entry" .label | tr '[:upper:]' '[:lower:]')"
+      if [[ "$elow" == "$low" ]]; then
+        clash=1
+        break
+      fi
+    done
+    ((clash == 0)) && { printf '%s' "$cand"; return 0; }
+    cand="${base}-${n}"
+    n=$((n + 1))
+  done
+}
+
+cmd_new() {
+  local rest="$1" a1="" a2="" a3="" spec agent_name="squad-devkit" launcher="squad-devkit"
+  local project_ref="" custom_name="" bin herdr_sock ws_json ws_id create_json pane_id tab_label dir_short
+  # Parse up to 3 whitespace-separated args:
+  #   /new                              -> squad-devkit in general workspace
+  #   /new <agent> [project] [name]     -> agent in project (or general workspace if '-' / empty)
+  #   /new <project> [name]             -> squad-devkit in project
+  if [[ -n "$rest" ]]; then
+    read -r a1 a2 a3 _ <<<"$rest"
+  fi
+  if [[ -n "$a1" ]]; then
+    if spec="$(resolve_new_agent "$a1")"; then
+      agent_name="${spec%%$'\t'*}"
+      launcher="${spec#*$'\t'}"
+      project_ref="$a2"
+      custom_name="$a3"
+    else
+      project_ref="$a1"
+      custom_name="$a2"
+    fi
+  fi
+  if [[ -n "$custom_name" ]]; then
+    if [[ ! "$custom_name" =~ ^[A-Za-z0-9._-]{1,32}$ || "$custom_name" =~ ^[0-9]+$ ]]; then
+      reply "Tab name must be 1-32 chars (letters, digits, ., _, -; not all digits)."
+      return 1
+    fi
+  fi
+  bin="${launcher%% *}"
+  if ! PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin" command -v "$bin" >/dev/null 2>&1; then
+    reply "'$bin' is not installed on this machine."
+    return 1
+  fi
+  herdr_sock="${HERDR_SOCKET:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr/herdr.sock}"
+  if ! command -v herdr >/dev/null 2>&1 || [[ ! -S "$herdr_sock" && "${SQUAD_TELEGRAM_HERDR_DISCOVER:-}" != force ]]; then
+    reply "herdr is not running on this machine."
+    return 1
+  fi
+  resolve_new_project "$project_ref" || return 1
+  if tg_workspace_excluded "$resolved_dir"; then
+    reply "That workspace is excluded from Telegram."
+    return 1
+  fi
+  if [[ -n "$custom_name" ]]; then
+    tab_label="$custom_name"
+  elif [[ -n "$project_ref" && "$project_ref" != "-" && "$project_ref" != "." ]]; then
+    tab_label="$(basename "$resolved_dir" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-*//;s/-*$//' | cut -c 1-28)"
+    [[ -n "$tab_label" && ! "$tab_label" =~ ^[0-9]+$ ]] || tab_label="$agent_name"
+    tab_label="$(unique_tab_label "$tab_label")"
+  else
+    tab_label="$(unique_tab_label "$agent_name")"
+  fi
+  ws_json="$(run_limited 2 herdr workspace list || true)"
+  ws_id=""
+  if [[ -n "$ws_json" ]]; then
+    ws_id="$(printf '%s' "$ws_json" | squad_jq -r '[.result.workspaces[]? | select(.focused == true) | .workspace_id][0] // .result.workspaces[0].workspace_id // ""' 2>/dev/null || true)"
+  fi
+  [[ -n "$ws_id" ]] || ws_id="${HERDR_WORKSPACE_ID:-}"
+  local create_args=(tab create --cwd "$resolved_dir" --label "$tab_label" --no-focus)
+  [[ -z "$ws_id" ]] || create_args=(tab create --workspace "$ws_id" --cwd "$resolved_dir" --label "$tab_label" --no-focus)
+  create_json="$(run_limited 3 herdr "${create_args[@]}" || true)"
+  pane_id="$(printf '%s' "$create_json" | squad_jq -r '.result.root_pane.pane_id // .result.pane.pane_id // ""' 2>/dev/null || true)"
+  if [[ -z "$pane_id" || ! "$pane_id" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+    reply "Could not create a new herdr tab."
+    return 1
+  fi
+  herdr pane rename "$pane_id" "$tab_label" >/dev/null 2>&1 || true
+  alias_set "herdr:$pane_id" "$tab_label" || true
+  [[ "${SQUAD_TELEGRAM_HERDR_DISCOVER:-}" == force ]] || sleep 0.3
+  if ! herdr pane run "$pane_id" "$launcher" >/dev/null 2>&1; then
+    reply "Opened tab $tab_label ($pane_id), but failed to launch $launcher."
+    return 1
+  fi
+  printf '%s\n' "herdr:$pane_id" >"$state_dir/current"
+  dir_short="${resolved_dir/#$HOME/\~}"
+  log "new tab=$tab_label pane=$pane_id agent=$agent_name"
+  send_msg "" "" "✓ Đã mở tab $tab_label [$agent_name] tại $dir_short
+Target hiện tại đã chuyển sang $tab_label - bạn có thể nhắn trực tiếp ngay." "$tab_label" "opened:$tab_label" || true
+}
+
+ask_close_target() {
+  local entry="$1" label kind key agent status pane_id
+  label="$(jf "$entry" .label)"
+  kind="$(jf "$entry" .pane.kind)"
+  key="$(entry_key "$entry")"
+  agent="$(jf "$entry" '.agent // ""')"
+  status="$(jf "$entry" '.status // ""')"
+  pane_id="$(jf "$entry" '.pane.id // ""')"
+  if [[ "$kind" != herdr && "$kind" != tmux ]]; then
+    reply "$label cannot be closed from Telegram (pane kind: $kind)."
+    return 1
+  fi
+  local meta="$pane_id"
+  [[ -z "$agent" ]] || meta="$agent · $status · $pane_id"
+  send_msg "" "" "⚠️ Xác nhận đóng tab/pane $label [$meta]?" "$label" "confirm_close:$key" || true
+}
+
+execute_close_entry() {
+  local entry="$1" label kind id socket key safe cur
+  label="$(jf "$entry" .label)"
+  kind="$(jf "$entry" .pane.kind)"
+  id="$(jf "$entry" '.pane.id // ""')"
+  socket="$(jf "$entry" '.pane.socket // ""')"
+  key="$(entry_key "$entry")"
+  case "$kind" in
+    herdr)
+      if [[ ! "$id" =~ ^[A-Za-z0-9._:-]+$ || "$id" == -* ]]; then
+        reply "$label has an invalid pane."
+        return 1
+      fi
+      herdr pane close "$id" >/dev/null 2>&1 || { reply "Could not close $label."; return 1; }
+      safe="$(printf '%s' "$id" | tr -c 'A-Za-z0-9._-' '_')"
+      rm -f "$state_dir/watch/$safe.watch" 2>/dev/null || true
+      alias_set "herdr:$id" "" || true
+      ;;
+    tmux)
+      if [[ ! "$id" =~ ^%[0-9]+$ ]]; then
+        reply "$label has an invalid pane."
+        return 1
+      fi
+      local tmux_args=()
+      [[ -z "$socket" ]] || tmux_args=(-S "$socket")
+      tmux ${tmux_args[@]+"${tmux_args[@]}"} kill-pane -t "$id" >/dev/null 2>&1 || { reply "Could not close $label."; return 1; }
+      ;;
+    *)
+      reply "$label cannot be closed from Telegram."
+      return 1
+      ;;
+  esac
+  alias_set "$key" "" || true
+  cur="$(cat "$state_dir/current" 2>/dev/null || true)"
+  if [[ "$cur" == "$key" || ("$kind" == herdr && "$cur" == "herdr:$id") ]]; then
+    rm -f "$state_dir/current" 2>/dev/null || true
+  fi
+  log "close kind=$kind label=$label"
+  reply "✓ Đã đóng $label."
 }
 
 # ---------------------------------------------------------------- inbound
 
 cmd_help() {
-  reply "/list: show managers and live herdr agents
-/to <n|label> <text>: send text to a target and make it current
-/read [n|label]: read recent screen output of a pane (default: current)
-/key [n|label] <Enter|Esc|C-c|Tab|Up|Down|Space>: send a control key
+  reply "/list: show managers and live herdr agents (with tab names & context)
+/new [agent] [project|-] [name]: open a new tab (default: squad-devkit; agents: squad, agy, claude, claude-yolo, codex, opencode, grok)
+/close <n|name>: close a tab/pane (asks confirmation first; add -f to skip)
+/to <n|name> <text>: send text to a target by number or name
+/name <n|name> <new-name>: give a pane an easy short name (or '-' to clear)
+/read [n|name]: read recent screen output of a pane (default: current)
+/key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>: send a control key
 text: goes to the current target
 reply to a bot message: goes to that message's target
 /help: this list"
@@ -574,16 +1057,61 @@ handle_text() {
     case "$cmd" in
       /list) cmd_list ;;
       /help | /start) cmd_help ;;
+      /new | /open)
+        cmd_new "$rest" || true
+        ;;
+      /close)
+        target="${rest%% *}"
+        text=""
+        [[ "$rest" == *" "* ]] && text="${rest#* }"
+        text="${text#"${text%%[![:space:]]*}"}"
+        if [[ -z "$target" ]]; then
+          reply "Usage: /close <n|name>  (confirms before closing; add -f to skip)"
+        elif resolve_target "$target"; then
+          if [[ "$text" == "-f" || "$text" == "--force" ]]; then
+            execute_close_entry "$found" || true
+          else
+            ask_close_target "$found" || true
+          fi
+        fi
+        ;;
       /to)
         target="${rest%% *}"
         text=""
         [[ "$rest" == *" "* ]] && text="${rest#* }"
         text="${text#"${text%%[![:space:]]*}"}"
         if [[ -z "$target" || -z "$text" ]]; then
-          reply "Usage: /to <n|label> <text>"
+          reply "Usage: /to <n|name> <text>"
         elif resolve_target "$target"; then
           printf '%s\n' "$(entry_key "$found")" >"$state_dir/current"
           deliver "$found" "$text" || true
+        fi
+        ;;
+      /name | /rename)
+        target="${rest%% *}"
+        text=""
+        [[ "$rest" == *" "* ]] && text="${rest#* }"
+        text="${text#"${text%%[![:space:]]*}"}"
+        if [[ -z "$target" || -z "$text" ]]; then
+          reply "Usage: /name <n|name> <new-name>  (use '-' to clear)"
+        elif resolve_target "$target"; then
+          local old_label new_name fkey fkind fid
+          old_label="$(jf "$found" .label)"
+          fkey="$(entry_key "$found")"
+          fkind="$(jf "$found" .pane.kind)"
+          fid="$(jf "$found" .pane.id)"
+          new_name="${text%% *}"
+          if [[ "$new_name" == "-" || "$new_name" == clear ]]; then
+            alias_set "$fkey" ""
+            [[ "$fkind" == herdr && -n "$fid" ]] && herdr pane rename "$fid" --clear >/dev/null 2>&1 || true
+            reply "✓ Cleared custom name for $old_label"
+          elif [[ ! "$new_name" =~ ^[A-Za-z0-9._-]{1,32}$ || "$new_name" =~ ^[0-9]+$ ]]; then
+            reply "Name must be 1-32 chars (letters, digits, ., _, -; not all digits)."
+          else
+            alias_set "$fkey" "$new_name"
+            [[ "$fkind" == herdr && -n "$fid" ]] && herdr pane rename "$fid" "$new_name" >/dev/null 2>&1 || true
+            reply "✓ Renamed $old_label → $new_name (call with: /to $new_name <text>)" "$new_name"
+          fi
         fi
         ;;
       /read | /screen)
@@ -683,6 +1211,21 @@ handle_callback() {
         deliver "$found" "n" || true
       }
       ;;
+    askclose)
+      [[ -n "$label" ]] && resolve_target "$label" exact && {
+        ask_close_target "$found" || true
+      }
+      ;;
+    closeyes)
+      if [[ -n "$label" ]] && resolve_by_key "$label"; then
+        execute_close_entry "$found" || true
+      else
+        reply "That tab is already closed."
+      fi
+      ;;
+    closeno)
+      reply "Đã hủy đóng tab."
+      ;;
   esac
 }
 
@@ -734,7 +1277,8 @@ process_updates() {
 # ---------------------------------------------------------------- outbound
 
 flush_outbox() {
-  local dir="$state_dir/outbox" file label kind text prefix tries n sent=0
+  local dir="$state_dir/outbox" file label kind text pane_id prefix tries n sent=0 loaded=0
+  local display_header map_label actions_spec entry epane elabel eorig esource eagent etitle ews ehint
   [[ -d "$dir" ]] || return 0
   for file in "$dir"/*.json; do
     [[ -f "$file" ]] || continue
@@ -746,14 +1290,44 @@ flush_outbox() {
       rm -f "$file"
       continue
     fi
-    local actions_spec=""
+    pane_id="$(squad_jq -r '.pane_id // ""' "$file" 2>/dev/null || true)"
+    display_header="$label"
+    map_label="$label"
+    actions_spec=""
+    if [[ -n "$pane_id" || "$kind" == worker ]]; then
+      if ((loaded == 0)); then
+        load_managers
+        loaded=1
+      fi
+      for entry in ${managers[@]+"${managers[@]}"}; do
+        epane="$(jf "$entry" '.pane.id // ""')"
+        elabel="$(jf "$entry" '.label // ""')"
+        eorig="$(jf "$entry" '.orig_label // ""')"
+        if [[ (-n "$pane_id" && "$epane" == "$pane_id") || "$elabel" == "$label" || (-n "$eorig" && "$eorig" == "$label") ]]; then
+          map_label="$elabel"
+          display_header="$elabel"
+          esource="$(jf "$entry" '.source // ""')"
+          if [[ "$esource" == herdr-auto ]]; then
+            eagent="$(jf "$entry" '.agent // "agent"')"
+            etitle="$(jf "$entry" '.title // ""' | tr -d '\000-\037\177')"
+            ews="$(jf "$entry" '.workspace // ""')"
+            ehint="$(herdr_context_hint "$epane" "$eagent" "$etitle" "$ews")"
+            [[ -z "$ehint" ]] || display_header="$elabel · $ehint"
+          fi
+          break
+        fi
+      done
+    fi
     case "$kind" in
-      reply) prefix=""; actions_spec="reply:$label" ;;
-      waiting) prefix="⏳ waiting:"; actions_spec="waiting:$label" ;;
-      worker) prefix="🔧" ;;
+      reply) prefix=""; actions_spec="reply:$map_label" ;;
+      waiting) prefix="⏳ waiting:"; actions_spec="waiting:$map_label" ;;
+      worker)
+        prefix="🔧"
+        [[ "$display_header" == "$label" && -z "$pane_id" ]] || actions_spec="worker:$map_label"
+        ;;
       *) rm -f "$file"; continue ;;
     esac
-    if send_msg "$label" "$prefix" "$text" "$label" "$actions_spec"; then
+    if send_msg "$display_header" "$prefix" "$text" "$map_label" "$actions_spec"; then
       rm -f "$file" "$dir/.tries-${file##*/}.n"
       sent=$((sent + 1))
       log "sent kind=$kind label=$label"
@@ -924,9 +1498,11 @@ cmd_status() {
     if [[ "$source" == herdr-auto ]]; then
       agent="$(jf "$entry" '.agent // "agent"')"
       status="$(jf "$entry" '.status // "unknown"')"
-      title="$(jf "$entry" '.title // ""' | tr -d '\000-\037\177' | cut -c 1-60)"
-      if [[ -n "$title" && "$title" != "$agent"* ]]; then
-        printf '  %s [%s · %s] %s\n' "$(jf "$entry" .label)" "$agent" "$status" "$title"
+      title="$(jf "$entry" '.title // ""' | tr -d '\000-\037\177')"
+      local hint
+      hint="$(herdr_context_hint "$(jf "$entry" '.pane.id // ""')" "$agent" "$title" "$(jf "$entry" '.workspace // ""')")"
+      if [[ -n "$hint" ]]; then
+        printf '  %s [%s · %s] %s\n' "$(jf "$entry" .label)" "$agent" "$status" "$hint"
       else
         printf '  %s [%s · %s]\n' "$(jf "$entry" .label)" "$agent" "$status"
       fi
