@@ -161,3 +161,52 @@ html[data-lang="vi"]:not([data-ready]) #root { visibility: hidden; }
   background: #141923;
   border-color: #263042;
 }
+
+/* ---------- Seasonal Christmas overlay (GPU-composited, low CPU/RAM) ---------- */
+.xmas-layer {
+  contain: layout style;
+}
+.xmas-flake {
+  position: fixed;
+  top: -1.5rem;
+  color: color-mix(in srgb, #7dd3fc 65%, var(--foreground));
+  will-change: transform;
+  animation: xmas-fall linear infinite;
+}
+.xmas-sleigh {
+  position: fixed;
+  top: 4.35rem;
+  left: 0;
+  will-change: transform;
+  animation: xmas-sleigh 28s linear infinite;
+}
+.xmas-twinkle {
+  animation: xmas-twinkle 2.4s ease-in-out infinite;
+}
+.xmas-twinkle-b { animation-delay: 0.8s; }
+.xmas-twinkle-c { animation-delay: 1.6s; }
+
+@keyframes xmas-fall {
+  0% { transform: translate3d(0, -5vh, 0); }
+  50% { transform: translate3d(var(--xmas-drift, 18px), 52vh, 0); }
+  100% { transform: translate3d(0, 108vh, 0); }
+}
+@keyframes xmas-sleigh {
+  0% { transform: translate3d(105vw, 0, 0); }
+  50% { transform: translate3d(45vw, -6px, 0); }
+  100% { transform: translate3d(-16rem, 2px, 0); }
+}
+@keyframes xmas-twinkle {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.xmas-layer[data-xmas-paused="1"] .xmas-flake,
+.xmas-layer[data-xmas-paused="1"] .xmas-sleigh,
+.xmas-layer[data-xmas-paused="1"] .xmas-twinkle {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .xmas-flake,
+  .xmas-sleigh { display: none; }
+  .xmas-twinkle { animation: none; }
+}

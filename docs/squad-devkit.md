@@ -698,7 +698,7 @@ The default `g2` swarm view (`w`) shows the active plan DAG with text states and
 6. **History**: one line for all older plans, `History  13 earlier plans · ✓70 ✗20  (h to expand)`.
 7. **Footer** with the live keys: `l layout  c cards  a all  h history  f focus  q quit`.
 
-Keys: `l` (or Tab) cycles layouts and `g` / `w` / `c` / `t` pick graph, swarm (`--layout g2`), cards or tree directly; `p` pins the pane (cancels auto-close); `a` toggles all managers (`--all-managers`); `h` expands or collapses the older-plans list; `f` toggles focus (present) mode, which shows only the header, the main lane and the waiting group at full height (`--focus` starts in it, including with `--once`). The `pipeline` and `tree` layouts keep their previous look with the same manager scoping. `--once` prints one frame without escape codes.
+Keys: `l` (or Tab) cycles layouts and `g` / `w` / `c` / `t` pick graph, swarm (`--layout g2`), cards or tree directly; `p` pins the pane (cancels auto-close); `a` toggles all managers (`--all-managers`); `h` expands or collapses the older-plans list; `f` toggles focus (present) mode, which shows only the header, the main lane and the waiting group at full height (`--focus` starts in it, including with `--once`); `x` toggles seasonal Christmas decorations (also `--theme auto|christmas|off` or `SQUAD_THEME`). The `pipeline` and `tree` layouts keep their previous look with the same manager scoping. `--once` prints one frame without escape codes.
 
 The swarm layout (`--layout g2`, key `w`) shows the manager’s latest brief, plan tasks, worker activity, tokens and review status. Cards wrap to fit the pane. Short panes use compact cards, and `j`/`k` shows live details for the selected worker. Set `SQUAD_ORCHESTRATION_ANIMATE=0` to disable motion.
 
@@ -716,7 +716,9 @@ Use `j`/`k` or the arrow keys to select a worker and `i` to toggle details; `Esc
 
 `PAGER` must be a single executable name or path; embedded arguments such as `PAGER='less -R'` are unsupported.
 
-`python3 scripts/squad-tui.py --layout dash` (also with `--snapshot`) shows a dashboard layout: worker roster, the manager's task checklist and context, one lane per worker role, an estimate of how many tokens workers read compared with what reaches the manager through their reports, a session log and a status line. The default `--layout classic` is unchanged; press `l` to switch layouts while it runs.
+`python3 scripts/squad-tui.py --layout dash` (also with `--snapshot`) shows a dashboard layout: worker roster, the manager's task checklist and context, one lane per worker role, an estimate of how many tokens workers read compared with what reaches the manager through their reports, a session log and a status line. The default `--layout classic` is unchanged; press `l` to switch layouts and `x` to toggle seasonal Christmas decorations while it runs (`--theme auto|christmas|off` or `SQUAD_THEME`).
+
+**Seasonal Christmas theme.** With the default `SQUAD_THEME=auto`, live views (`squad-orchestration.sh`, `squad-tui.py`, `mods/squad-deck`, and the landing site) automatically show lightweight festive decorations during December — twinkling trees, gliding reindeer & Santa sleigh, and top-to-bottom falling snow rendered only in empty spaces — and turn off automatically from January onward. Use `SQUAD_THEME=christmas` (or `--theme christmas`) to preview in any month, `SQUAD_THEME=off` (or `--theme off`) to disable, or press `x` live in terminal views (`/deck theme auto|christmas|off` in Squad Deck, or `?xmas=1`/`?xmas=0` and the snowflake button on the landing site). `SQUAD_ASCII=1` falls back cleanly to single-column ASCII art.
 
 When all workers in scope finish (or when no workers are running in scope), the orchestration pane automatically counts down and closes itself after `SQUAD_ORCHESTRATION_HOLD` seconds (falls back to `SQUAD_WORKER_PANE_HOLD`, default 60s; `0` disables auto-close). During countdown, the footer shows the remaining time (`closing in 42s · p keep · ⏎ close` or `Nothing running · closing in ...` when empty). Press `p` to pin the pane and stop auto-close (`pinned · q quit`), or press Enter to close immediately. If a worker starts running again, the countdown resets automatically.
 
@@ -865,7 +867,7 @@ What it shows:
 
 **One deck per tab.** Each tab shows only its own workers: when `SQUAD_MANAGER_ID` is set, the deck keeps the runs whose status file has the same `manager=` line (the 30-run cap counts that tab's runs). A session not started by squad-devkit has no manager id and shows every run of the session.
 
-**When it opens.** The pane opens when a worker of this tab runs, and closes 60 seconds after the last one stops. The band and the status line follow the same rule: they show only while a worker runs or within 60 seconds after, and are cleared otherwise. `/deck` (or `/deck open`) opens it at any width and pins it, so it stays open; `/deck close` unpins and closes it, and `/deck layout auto|compact|wide|mini` sets the layout. If you close the pane yourself (its mark or Esc) it is unpinned and does not reopen until a new worker starts. Claude Code seats a pane nobody asked for only from 144 columns (110 once you have opened it yourself); below that only the band shows. Data refreshes every two seconds while a worker runs or the pane is open, and every ten seconds otherwise.
+**When it opens.** The pane opens when a worker of this tab runs, and closes 60 seconds after the last one stops. The band and the status line follow the same rule: they show only while a worker runs or within 60 seconds after, and are cleared otherwise. `/deck` (or `/deck open`) opens it at any width and pins it, so it stays open; `/deck close` unpins and closes it, `/deck layout auto|compact|wide|mini` sets the layout, and `/deck theme auto|christmas|off` controls the seasonal Christmas theme (auto-enabled in December, auto-off from January). If you close the pane yourself (its mark or Esc) it is unpinned and does not reopen until a new worker starts. Claude Code seats a pane nobody asked for only from 144 columns (110 once you have opened it yourself); below that only the band shows. Data refreshes every two seconds while a worker runs or the pane is open, and every ten seconds otherwise.
 
 The workers directory is `$SQUAD_DEVKIT_WORKSPACE/.squad/workers`, or `<session directory>/.squad/workers` when that is unset. Test the mod with `claude plugin validate mods/squad-deck` and `claude plugin test mods/squad-deck`.
 
@@ -1078,6 +1080,7 @@ Environment variables that tune a run. Related settings appear in the sections a
 | `SQUAD_WORKER_VERIFY_TIMEOUT` | `10` | Minutes allowed for `--verify` |
 | `SQUAD_WORKER_REPORT_LINES` | `40` | Maximum report lines printed by a worker |
 | `SQUAD_ORCHESTRATION_HOLD` | `SQUAD_WORKER_PANE_HOLD`, else `60` | Seconds before an idle orchestration pane closes itself (`0` = never) |
+| `SQUAD_THEME` | `auto` | Seasonal UI theme across orchestration, `squad-tui.py`, and `squad-deck`: `auto` (Christmas on in December, off in Jan–Nov), `christmas`, or `off` |
 | `SQUAD_WORKER_PANE_HOLD` | `60` | Seconds a finished monitor pane stays open (`panes` view) |
 | `SQUAD_WORKER_WORKTREE` | `auto` | `0` disables git worktree isolation |
 | `SQUAD_WORKER_SANDBOX` | `1` | `0` disables engine sandbox (Codex and Claude workers) |

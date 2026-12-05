@@ -39,13 +39,18 @@ def locale_is_utf8() -> bool:
         locale.setlocale(locale.LC_ALL, "")
     except locale.Error:
         pass
-    # Python coerces the C/POSIX locale to UTF-8 (PEP 538/540/686), so the interpreter's
-    # encoding says nothing about what the terminal accepts. Read the user's locale
-    # variables instead, ignoring an LC_CTYPE that the coercion itself set.
+    # The C library's codeset is the answer, but Python coerces a C/POSIX locale by setting
+    # LC_CTYPE=C.UTF-8 (PEP 538), so a C.UTF-8 LC_CTYPE with no LC_ALL and a C/unset LANG
+    # is taken as coerced: the user asked for nothing, so stay ASCII. A user's own
+    # LC_CTYPE=UTF-8 (macOS Terminal.app default) is not coerced and counts as UTF-8.
     lc_all, lc_ctype, lang = (os.environ.get(name, "") for name in ("LC_ALL", "LC_CTYPE", "LANG"))
-    coerced = lc_ctype in ("C.UTF-8", "C.utf8", "UTF-8") and lang in ("", "C", "POSIX")
-    name = lc_all or ("" if coerced else lc_ctype) or lang
-    return bool(re.search(r"utf-?8", name, re.IGNORECASE))
+    if not lc_all and lc_ctype in ("C.UTF-8", "C.utf8") and lang in ("", "C", "POSIX"):
+        return False
+    try:
+        codeset = locale.nl_langinfo(locale.CODESET)
+    except (AttributeError, ValueError):
+        return False
+    return bool(re.search(r"utf-?8", codeset or "", re.IGNORECASE))
 
 
 def detect_ascii() -> bool:
@@ -61,7 +66,172 @@ ASCII_GLYPHS = str.maketrans({
     "┌": "+", "┐": "+", "└": "+", "┘": "+", "├": "+", "┬": "+", "┴": "+", "─": "-", "│": "|",
     "✓": "v", "✗": "x", "↑": "^", "↓": "v", "→": ">", "·": "-", "—": "-", "≈": "~", "»": ">", "«": "<",
     "■": "#", "●": "*", "█": "#", "░": ".", "▏": "#", "…": ".",
+    "❄": "*", "✦": "+", "★": "*", "▲": "^",
 })
+
+
+def resolve_christmas(mode: Optional[str] = None, *, live: bool = False) -> bool:
+    raw = (os.environ.get("SQUAD_THEME", "auto") if mode is None else mode).strip().lower()
+    if raw in ("christmas", "xmas", "on", "1"):
+        return True
+    if raw in ("off", "none", "0"):
+        return False
+    if not live:
+        return False
+    override = os.environ.get("SQUAD_THEME_MONTH", "").strip()
+    if override.isdigit():
+        return int(override) == 12
+    return datetime.date.today().month == 12
+
+
+def _xmas_sky_runs(sky_w: int, step: int, row: int, sleigh_pos: Optional[int] = None,
+                   sleigh_runs: Optional[List[Tuple[str, int]]] = None, sleigh_w: int = 0) -> List[Tuple[str, int]]:
+    """Build deterministic snow + optional sleigh runs occupying exact width sky_w (O(sky_w), zero state)."""
+    runs: List[Tuple[str, int]] = []
+    col = 0
+    while col < sky_w:
+        if sleigh_pos is not None and sleigh_runs is not None and col == sleigh_pos and sky_w >= sleigh_w:
+            runs.extend(sleigh_runs)
+            col += sleigh_w
+            continue
+        h = (col * 7 + row * 11 + step * 5) % 23
+        if h == 0:
+            runs.append(("*" if ASCII else "❄", 3))
+        elif h == 9:
+            runs.append(("." if ASCII else "·", 5))
+        elif h == 17:
+            runs.append(("+" if ASCII else "✦", 2))
+        else:
+            if runs and runs[-1][1] == 0:
+                runs[-1] = (runs[-1][0] + " ", 0)
+            else:
+                runs.append((" ", 0))
+        col += 1
+    return runs
+
+
+def christmas_header(width: int, frame: int = 0) -> List[List[Tuple[str, int]]]:
+    """Compact 1- or 2-line animated Christmas banner (trees, twinkling lights, snow, reindeer & Santa)."""
+    if width < 24:
+        return []
+    step = frame % 16
+    twinkle_c = (2, 6, 5, 4)[step % 4]
+    alt_c = (6, 2, 4, 5)[step % 4]
+    light = ("*", "+", "*", "o")[step % 4] if ASCII else ("★", "✦", "*", "✦")[step % 4]
+
+    if ASCII:
+        if width < 38:
+            left, right, side_w = [("/^\\", 4)], [("/^\\", 4)], 3
+            sleigh_runs, sleigh_w = [("<o", 2), ("=:D", 6)], 5
+            sky_w = max(0, width - side_w * 2)
+            span = max(0, sky_w - sleigh_w)
+            pos = span - (span * step) // 15 if span > 0 else 0
+            return [left + _xmas_sky_runs(sky_w, step, 0, pos, sleigh_runs, sleigh_w) + right]
+        # 2-line ASCII festive header
+        sleigh_runs, sleigh_w = [("<o<", 2), ("==:D", 6)], 7
+        sky_w = width - 10
+        span = max(0, sky_w - sleigh_w)
+        pos = span - (span * step) // 15 if span > 0 else 0
+        row0 = [(" ", 0), (light, twinkle_c), ("   ", 0)] + _xmas_sky_runs(sky_w, step, 0, pos, sleigh_runs, sleigh_w) + [("   ", 0), (light, alt_c), (" ", 0)]
+        row1 = [("/^\\", 4), (light, alt_c), (" ", 0)] + _xmas_sky_runs(sky_w, step, 1) + [(" ", 0), (light, twinkle_c), ("/^\\", 4)]
+        return [row0, row1]
+
+    if width < 40:
+        left, right, side_w = [("🎄 ", 4)], [(" 🎄", 4)], 3
+        sleigh_runs, sleigh_w = [("🦌🎅", 6)], 4
+        sky_w = max(0, width - side_w * 2)
+        span = max(0, sky_w - sleigh_w)
+        pos = span - (span * step) // 15 if span > 0 else 0
+        return [left + _xmas_sky_runs(sky_w, step, 0, pos, sleigh_runs, sleigh_w) + right]
+
+    # 2-line Unicode + Emoji festive header (exact width accounting via disp_width)
+    sleigh_runs, sleigh_w = [("🦌🦌🛷🎅", 6)], 8
+    sky_w = width - 10
+    span = max(0, sky_w - sleigh_w)
+    pos = span - (span * step) // 15 if span > 0 else 0
+    row0 = [(" ", 0), (light, twinkle_c), (" ", 0), ("▲", 4), (" ", 0)] + _xmas_sky_runs(sky_w, step, 0, pos, sleigh_runs, sleigh_w) + [(" ", 0), ("▲", 4), (" ", 0), (light, alt_c), (" ", 0)]
+    row1 = [("🎄", 4), (light, alt_c), ("▲", 4), (" ", 0)] + _xmas_sky_runs(sky_w, step, 1) + [(" ", 0), ("▲", 4), (light, twinkle_c), ("🎄", 4)]
+    return [row0, row1]
+
+
+def _falling_snow_map(width: int, height: int, frame: int) -> Dict[int, Dict[int, Tuple[str, int]]]:
+    """O(flakes) deterministic top-to-bottom falling snow map (2 parallax layers, zero persistent state)."""
+    if width < 10 or height < 3:
+        return {}
+    n_flakes = max(16, min(48, width // 3))
+    snow: Dict[int, Dict[int, Tuple[str, int]]] = {}
+    for i in range(n_flakes):
+        # Foreground flakes fall 1 row/frame; background flakes fall 0.5 row/frame for depth.
+        speed_div = 1 if i % 2 == 0 else 2
+        y = ((frame // speed_div) + i * 7 + (i % 5) * 3) % height
+        base_x = (i * 19 + 5) % width
+        sway = ((y + i) // 3) % 3 - 1
+        x = (base_x + sway) % width
+        if i % 3 == 0:
+            flake = ("*" if ASCII else "❄", 3)
+        elif i % 5 == 0:
+            flake = ("+" if ASCII else "✦", 2)
+        else:
+            flake = ("." if ASCII else "·", 5)
+        snow.setdefault(y, {})[x] = flake
+    return snow
+
+
+def _inject_row_snow(row: List[Tuple[str, int]], width: int, flakes: Dict[int, Tuple[str, int]]) -> List[Tuple[str, int]]:
+    """Place falling flakes only into safe empty spaces ('   ') or trailing whitespace beyond row end."""
+    # Expand only rows that actually have a flake this frame (~20-35 rows max).
+    cells: List[Tuple[str, int, int]] = []  # (char, color, disp_w)
+    col = 0
+    for text, color in row:
+        for ch in text:
+            w = disp_width(ch)
+            cells.append((ch, color, w))
+            col += w
+    # Extend trailing empty space up to the rightmost flake on this row.
+    need_w = min(width, max(flakes.keys()) + 1)
+    if col < need_w:
+        cells.extend((" ", 0, 1) for _ in range(need_w - col))
+
+    # Build column -> cell index lookup for single-width spaces, checking left/right neighbours.
+    pos = 0
+    n = len(cells)
+    for idx in range(n):
+        ch, color, w = cells[idx]
+        if w == 1 and ch == " " and pos in flakes:
+            left_space = idx == 0 or cells[idx - 1][0] == " "
+            right_space = idx + 1 >= n or cells[idx + 1][0] == " "
+            if left_space and right_space:
+                glyph, fcolor = flakes[pos]
+                cells[idx] = (glyph, fcolor, 1)
+        pos += w
+
+    out: List[Tuple[str, int]] = []
+    for ch, color, _ in cells:
+        if out and out[-1][1] == color:
+            out[-1] = (out[-1][0] + ch, color)
+        else:
+            out.append((ch, color))
+    return out
+
+
+def apply_christmas(canvas: List[List[Tuple[str, int]]], width: int, frame: int = 0,
+                    min_height: int = 0) -> List[List[Tuple[str, int]]]:
+    """Prepend festive sky/sleigh/trees header and overlay top-to-bottom falling snow across the screen."""
+    header = christmas_header(width, frame)
+    if not header:
+        return canvas
+    decorated: List[List[Tuple[str, int]]] = list(header) + list(canvas)
+    total_h = max(len(decorated), min_height)
+    while len(decorated) < total_h:
+        decorated.append([(" " * width, 0)])
+    start_y = len(header)
+    snow_h = total_h - start_y
+    if snow_h <= 0:
+        return decorated
+    snow_map = _falling_snow_map(width, snow_h, frame)
+    for dy, flakes in snow_map.items():
+        decorated[start_y + dy] = _inject_row_snow(decorated[start_y + dy], width, flakes)
+    return decorated
 
 
 def disp_width(s: str) -> int:
@@ -312,15 +482,18 @@ def dashboard_lines(state: Dict[str, Any], db_path: str) -> List[Tuple[str, int]
     return lines
 
 
-def build_canvas(state: Dict[str, Any], db_path: str, width: int, frame: int = 0, layout: str = "classic") -> List[List[Tuple[str, int]]]:
+def build_canvas(state: Dict[str, Any], db_path: str, width: int, frame: int = 0, layout: str = "classic",
+                 christmas: bool = False, min_height: int = 0) -> List[List[Tuple[str, int]]]:
     if width < MIN_WIDTH:
         return [[(cut("terminal too narrow", max(0, width)), 0)]]
     canvas = dash_canvas if layout == "dash" else dashboard_canvas
-    return canvas(state, db_path, width, frame)
+    rows = canvas(state, db_path, width, frame)
+    return apply_christmas(rows, width, frame, min_height=min_height) if christmas else rows
 
 
-def render_snapshot(state: Dict[str, Any], width: int = 92, db_path: str = ".squad/messages.db", layout: str = "classic") -> str:
-    return "\n".join(asciify("".join(text for text, _ in row).rstrip()) for row in build_canvas(state, db_path, width, layout=layout))
+def render_snapshot(state: Dict[str, Any], width: int = 92, db_path: str = ".squad/messages.db", layout: str = "classic",
+                    christmas: bool = False, frame: int = 0) -> str:
+    return "\n".join(asciify("".join(text for text, _ in row).rstrip()) for row in build_canvas(state, db_path, width, frame=frame, layout=layout, christmas=christmas))
 
 
 def safe_add(stdscr: Any, y: int, x: int, text: str, attr: int = 0) -> None:
@@ -757,19 +930,20 @@ def dashboard_canvas(state: Dict[str, Any], db_path: str, width: int, frame: int
     return canvas
 
 
-def draw_tui(stdscr: Any, state: Dict[str, Any], db_path: str, offset: int, frame: int = 0, layout: str = "classic") -> int:
+def draw_tui(stdscr: Any, state: Dict[str, Any], db_path: str, offset: int, frame: int = 0, layout: str = "classic",
+             christmas: bool = False) -> int:
     stdscr.erase()
     height, width = stdscr.getmaxyx()
-    lines = build_canvas(state, db_path, width - 1, frame, layout)
     visible = max(0, height - 1)
+    lines = build_canvas(state, db_path, width - 1, frame, layout, christmas=christmas, min_height=visible)
     offset = min(max(0, offset), max(0, len(lines) - visible))
     for y, row in enumerate(lines[offset:offset + visible]):
         x = 0
-        for text, color in row:
+        for text, color in (rep_safe(row) if REP_FIX else row):
             attr = curses.color_pair(color) if color and COLOR else 0
             safe_add(stdscr, y, x, text, attr)
             x += disp_width(text)
-    safe_add(stdscr, height - 1, 0, f"{offset + 1}-{min(offset + visible, len(lines))}/{len(lines)}  q: quit  r: refresh  l: layout  ↑/↓: scroll")
+    safe_add(stdscr, height - 1, 0, f"{offset + 1}-{min(offset + visible, len(lines))}/{len(lines)}  q: quit  r: refresh  l: layout  x: xmas  ↑/↓: scroll")
     stdscr.refresh()
     return offset
 
@@ -787,6 +961,61 @@ def manager_alive(pid: int) -> bool:
 
 
 COLOR = False
+
+# Old ncurses (< 6.1, e.g. macOS's libncurses 6.0) sends a run of one repeated cell through
+# the terminfo `rep` capability but emits only the last byte of a multibyte glyph, so a bar
+# of █ arrives as mojibake (seen with TERM=xterm-ghostty). When that bug is present the
+# curses path never lets two adjacent cells hold the same non-ASCII glyph and attribute:
+#   "twin":  alternate colour pair N with twin pair N + TWIN (same colours, so invisible);
+#   "ascii": no colour pairs to alternate, so draw repeated glyphs with their ASCII form.
+REP_FIX = ""
+TWIN = 8  # twin of pair N (0-6) is pair N + TWIN
+
+
+def buggy_rep() -> bool:
+    """True when ncurses may emit a broken `rep` for this terminal (call after initscr)."""
+    try:
+        return curses.ncurses_version < (6, 1) and bool(curses.tigetstr("rep"))
+    except (AttributeError, curses.error):
+        return False
+
+
+def setup_rep_fix(color: bool) -> str:
+    """Choose the REP_FIX mode; init the twin pairs for "twin"."""
+    if ASCII or not buggy_rep():
+        return ""
+    if color and curses.COLOR_PAIRS > TWIN + 6:
+        try:
+            for pair in range(1, 7):
+                curses.init_pair(pair + TWIN, *curses.pair_content(pair))
+            # Twin of pair 0 (no colour): the terminal default when use_default_colors worked.
+            default = curses.pair_content(1)[1] == -1
+            curses.init_pair(TWIN, *((-1, -1) if default else (curses.COLOR_WHITE, curses.COLOR_BLACK)))
+            return "twin"
+        except curses.error:
+            pass
+    return "ascii"
+
+
+def rep_safe(row: List[Tuple[str, int]]) -> List[Tuple[str, int]]:
+    """Re-split a canvas row so no two adjacent cells repeat a non-ASCII glyph and pair (see REP_FIX)."""
+    cells = [(ch, color if COLOR else 0) for text, color in row for ch in text]
+    out: List[Tuple[str, int]] = []
+    for i, (ch, pair) in enumerate(cells):
+        if not ch.isascii():
+            if REP_FIX == "twin":
+                if out and out[-1] == (ch, pair):
+                    pair += TWIN
+            elif (i and cells[i - 1][0] == ch) or (i + 1 < len(cells) and cells[i + 1][0] == ch):
+                ch = ch.translate(ASCII_GLYPHS)
+        out.append((ch, pair))
+    result: List[Tuple[str, int]] = []
+    for ch, pair in out:
+        if result and result[-1][1] == pair:
+            result[-1] = (result[-1][0] + ch, pair)
+        else:
+            result.append((ch, pair))
+    return result
 
 
 def color_allowed() -> bool:
@@ -848,19 +1077,21 @@ def install_stop_handlers() -> None:
     signal.signal(signal.SIGTERM, _sigterm_to_interrupt)
 
 
-def run_plain(db_path: str, interval: float, layout: str = "classic") -> None:
+def run_plain(db_path: str, interval: float, layout: str = "classic", christmas: bool = False) -> None:
     """Live view without curses: print a snapshot every interval, frames separated by a blank line."""
     install_stop_handlers()
     manager_pid = manager_wrapper_pid()
     first = True
+    frame = 0
     try:
         while manager_alive(manager_pid):
-            text = render_snapshot(fetch_state(db_path), terminal_width(), db_path, layout)
+            text = render_snapshot(fetch_state(db_path), terminal_width(), db_path, layout, christmas=christmas, frame=frame)
             sys.stdout.write(("" if first else "\n") + text + "\n")
             sys.stdout.flush()
             if first:
                 mark_ready()
                 first = False
+            frame += 1
             time.sleep(interval)
     except KeyboardInterrupt:
         pass
@@ -869,15 +1100,15 @@ def run_plain(db_path: str, interval: float, layout: str = "classic") -> None:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
-def run_curses(stdscr: Any, db_path: str, interval: float, layout: str = "classic") -> None:
+def run_curses(stdscr: Any, db_path: str, interval: float, layout: str = "classic", christmas: bool = False) -> None:
     try:
         curses.curs_set(0)
     except curses.error:
         pass
     stdscr.keypad(True)
-    stdscr.nodelay(True)
-    global COLOR
+    global COLOR, REP_FIX
     COLOR = setup_colors()
+    REP_FIX = setup_rep_fix(COLOR)
     manager_pid = manager_wrapper_pid()
     state = fetch_state(db_path)
     offset = 0
@@ -885,16 +1116,22 @@ def run_curses(stdscr: Any, db_path: str, interval: float, layout: str = "classi
     last_frame = int(last_fetch * 4)
     if not manager_alive(manager_pid):
         return
-    offset = draw_tui(stdscr, state, db_path, offset, layout=layout)
+    offset = draw_tui(stdscr, state, db_path, offset, layout=layout, christmas=christmas)
     mark_ready()
     while manager_alive(manager_pid):
+        has_running = any((r['state'] or '').lower() in ('running', 'active', 'in_progress') for r in state['runs'])
+        # Adaptive timeout: 4 FPS while workers run, 2 FPS for gentle idle snow, minimal wakeups otherwise.
+        tick_ms = 250 if has_running else 500
+        until_fetch = max(50, int((interval - (time.monotonic() - last_fetch)) * 1000))
+        stdscr.timeout(min(tick_ms, until_fetch))
         ch = stdscr.getch()
         if ch in (ord("q"), ord("Q"), 27):
             break
         redraw = False
-        if ch in (ord("r"), ord("R")) or time.monotonic() - last_fetch >= interval:
+        now = time.monotonic()
+        if ch in (ord("r"), ord("R")) or now - last_fetch >= interval:
             state = fetch_state(db_path)
-            last_fetch = time.monotonic()
+            last_fetch = now
             redraw = True
         if ch in (curses.KEY_DOWN, ord("j")):
             offset += 1
@@ -906,15 +1143,19 @@ def run_curses(stdscr: Any, db_path: str, interval: float, layout: str = "classi
             layout = "classic" if layout == "dash" else "dash"
             offset = 0
             redraw = True
+        elif ch in (ord("x"), ord("X")):
+            christmas = not christmas
+            redraw = True
         elif ch == curses.KEY_RESIZE:
             redraw = True
-        frame = int(time.monotonic() * 4)
-        if frame != last_frame and any((r['state'] or '').lower() in ('running', 'active', 'in_progress') for r in state['runs']):
+        has_running = any((r['state'] or '').lower() in ('running', 'active', 'in_progress') for r in state['runs'])
+        fps = 4 if has_running else 2
+        frame = int(now * fps)
+        if frame != last_frame and (has_running or christmas):
             redraw = True
         last_frame = frame
         if redraw:
-            offset = draw_tui(stdscr, state, db_path, offset, frame, layout)
-        time.sleep(0.05)
+            offset = draw_tui(stdscr, state, db_path, offset, frame, layout, christmas=christmas)
 
 
 def main() -> int:
@@ -923,6 +1164,7 @@ def main() -> int:
     parser.add_argument("--interval", type=float, default=1.0, help="Refresh interval in seconds")
     parser.add_argument("--snapshot", action="store_true", help="Print a single text snapshot and exit")
     parser.add_argument("--layout", choices=("classic", "dash"), default="classic", help="Dashboard layout (key l toggles it live)")
+    parser.add_argument("--theme", choices=("auto", "christmas", "off"), default=None, help="Seasonal theme (default: $SQUAD_THEME or auto; active in Dec)")
     args = parser.parse_args()
 
     if args.interval <= 0:
@@ -933,18 +1175,21 @@ def main() -> int:
         columns = os.environ.get("COLUMNS", "")
         # An explicit COLUMNS sets the width; otherwise keep the wide default so pipes get full lines.
         width = int(columns) if columns.isascii() and columns.isdigit() and int(columns) > 0 else max(92, len(args.db) + 28)
-        print(render_snapshot(state, width=width, db_path=args.db, layout=args.layout))
+        christmas = resolve_christmas(args.theme, live=False)
+        print(render_snapshot(state, width=width, db_path=args.db, layout=args.layout, christmas=christmas))
         return 0
 
     term = os.environ.get("TERM", "")
     if term in ("", "dumb") or not (sys.stdin.isatty() and sys.stdout.isatty()):
-        run_plain(args.db, args.interval, args.layout)
+        christmas = resolve_christmas(args.theme, live=False)
+        run_plain(args.db, args.interval, args.layout, christmas=christmas)
         return 0
+    christmas = resolve_christmas(args.theme, live=True)
     install_stop_handlers()
     try:
-        curses.wrapper(run_curses, args.db, args.interval, args.layout)
+        curses.wrapper(run_curses, args.db, args.interval, args.layout, christmas)
     except curses.error:
-        run_plain(args.db, args.interval, args.layout)
+        run_plain(args.db, args.interval, args.layout, christmas=christmas)
     except KeyboardInterrupt:
         pass
     return 0

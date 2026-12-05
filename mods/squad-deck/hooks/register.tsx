@@ -6,7 +6,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Layout } from '../types'
+import type { Layout, Theme } from '../types'
 import {
   MAX_RUNS,
   TAIL_BYTES,
@@ -14,6 +14,7 @@ import {
   addVerdict,
   clean,
   emptyPerms,
+  isChristmas,
   isPlanPath,
   parsePlanTasks,
   parseStatus,
@@ -32,6 +33,7 @@ const IDLE_EVERY = 5 // while nothing is open and no worker is known: every 10 s
 const MAX_TAILS = 8
 const MAX_PLANS = 2
 const LAYOUTS = ['auto', 'compact', 'wide', 'mini']
+const THEMES = ['auto', 'christmas', 'off']
 // The dock's width: /deck width takes WIDTH_MIN..WIDTH_MAX; unset, a share of the terminal, clamped.
 const WIDTH_MIN = 24
 const WIDTH_MAX = 120
@@ -56,6 +58,9 @@ const commands = atom({ plugin: 'squad-deck', key: 'commands' } as const, [], {
 const layout = atom({ plugin: 'squad-deck', key: 'layout' } as const, 'auto', {
   shape: 'layout-1',
 })
+const theme = atom({ plugin: 'squad-deck', key: 'theme' } as const, 'auto', {
+  shape: 'theme-1',
+})
 
 // Caches and the timer belong to this load of the module; a reload starts them over.
 let timer: { cancel: () => void } | undefined
@@ -78,6 +83,14 @@ const statuses = new Map<string, { mtimeMs: number; run: Run | null }>()
 const planFiles = new Map<string, { mtimeMs: number; ids: string[] }>()
 // Whether this session is a squad session; decided once, on first need.
 let squadSession: Promise<boolean> | undefined
+// Cached SQUAD_THEME env var, read once per load so ticks cost zero extra IPC.
+let envTheme: Promise<string | undefined> | undefined
+
+function readEnvTheme($: any): Promise<string | undefined> {
+  envTheme ??= $.env.get('SQUAD_THEME').catch(() => undefined)
+
+  return envTheme
+}
 
 // A squad session has a squad environment variable or a .squad/workers folder in its directory.
 // The plugin may be installed for every session, so the others get /deck and nothing else.
@@ -282,12 +295,13 @@ async function refresh($: any, isForced = false): Promise<void> {
     if (JSON.stringify(progress) !== JSON.stringify(await read($, plans))) {
       await update($, plans, () => progress)
     }
-    if (running.length > 0 || JSON.stringify(list) !== JSON.stringify(before)) {
+    const christmas = isChristmas(clock, await read($, theme), await readEnvTheme($))
+    if (running.length > 0 || (christmas && isOpen) || JSON.stringify(list) !== JSON.stringify(before)) {
       await update($, runs, () => list)
       await update($, now, () => Math.floor(clock / 1000))
     }
     if ((await read($, isActive)) !== active) await update($, isActive, () => active)
-    const text = active ? statusText(list) : undefined
+    const text = active ? statusText(list, christmas) : undefined
     if (text !== shownStatus) {
       shownStatus = text
       $.ui.status(text)
@@ -316,8 +330,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'deck',
-      description: 'Dock the squad worker dashboard: /deck [open|close|layout auto|compact|wide|mini|width <24-120>]',
-      argumentHint: '[open|close|layout auto|compact|wide|mini|width <24-120>]',
+      description: 'Dock the squad worker dashboard: /deck [open|close|layout auto|compact|wide|mini|theme auto|christmas|off|width <24-120>]',
+      argumentHint: '[open|close|layout auto|compact|wide|mini|theme auto|christmas|off|width <24-120>]',
     })
     if (await isSquadSession($)) {
       await startedAt($)
@@ -344,6 +358,12 @@ export const register: Register = on => {
 
       return { text: `Squad deck layout: ${arg}.` }
     }
+    if (verb === 'theme' && THEMES.includes(arg)) {
+      await update($, theme, () => arg as Theme)
+      await refresh($, true)
+
+      return { text: `Squad deck theme: ${arg}.` }
+    }
     if (verb === 'width') {
       // Bare /deck width clears the kept width; a number keeps it. An open pane is reopened to take it.
       if (arg === '') {
@@ -368,7 +388,7 @@ export const register: Register = on => {
       return { text: opened?.isPlaced === true ? 'Squad deck opened.' : 'Squad deck could not be placed here.' }
     }
 
-    return { text: 'Usage: /deck [open|close|layout auto|compact|wide|mini|width <24-120>]' }
+    return { text: 'Usage: /deck [open|close|layout auto|compact|wide|mini|theme auto|christmas|off|width <24-120>]' }
   })
 
   // The person closed the pane (its mark or Esc): unpin it, and keep it shut until a new run starts.
@@ -408,14 +428,18 @@ export const register: Register = on => {
     const rows = e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 24
     const list = await read($, runs)
     const choice = await read($, layout)
+    const nowSec = await read($, now)
+    const christmas = isChristmas(nowSec * 1000, await read($, theme), await readEnvTheme($))
 
     return Deck(ui, {
       runs: list,
-      now: await read($, now),
+      now: nowSec,
       perms: await read($, perms),
       commands: await read($, commands),
       plans: await read($, plans),
       shape: pickShape(choice, columns, rows, list.length),
+      christmas,
+      columns,
     })
   })
 
@@ -425,7 +449,9 @@ export const register: Register = on => {
     if (e.props.hasSurvey || list.length === 0 || !(await read($, isActive)) || (await read($, isDocked))) {
       return next(e)
     }
+    const nowSec = await read($, now)
+    const christmas = isChristmas(nowSec * 1000, await read($, theme), await readEnvTheme($))
 
-    return Band($.ui.resolve(e), list, (await read($, plans))[0])
+    return Band($.ui.resolve(e), list, (await read($, plans))[0], christmas, nowSec)
   })
 }

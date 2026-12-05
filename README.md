@@ -38,8 +38,8 @@ Supports macOS, Linux, WSL2, and Windows with Git Bash/MSYS2. Run `./install.sh`
 
 ## See your squad
 
-- **Squad deck.** A dashboard docks in the Claude Code manager and opens by itself while workers run. Use `/deck open` or `/deck close`. Set `SQUAD_DEVKIT_DECK=0` to turn it off. See [squad deck](./docs/squad-devkit.md#squad-deck).
-- **Orchestration pane.** Switch between the `g` graph and the `w` swarm layout (Graph v2). See [watching workers](./docs/squad-devkit.md#watching-workers).
+- **Squad deck.** A dashboard docks in the Claude Code manager and opens by itself while workers run. Use `/deck open`, `/deck close`, `/deck layout`, or `/deck theme auto|christmas|off`. Set `SQUAD_DEVKIT_DECK=0` to turn it off. See [squad deck](./docs/squad-devkit.md#squad-deck).
+- **Orchestration pane.** Switch between the `g` graph and the `w` swarm layout (Graph v2), or press `x` to toggle seasonal Christmas decorations (`SQUAD_THEME=auto` enables them automatically in December and turns them off from January). See [watching workers](./docs/squad-devkit.md#watching-workers).
 - **Phone.** Run `squad-devkit telegram setup`, then steer your managers from Telegram. See [Telegram remote](./docs/squad-devkit.md#telegram-remote).
 
 ## How it works

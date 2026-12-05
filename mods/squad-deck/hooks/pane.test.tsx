@@ -523,3 +523,18 @@ test('/deck width rejects values outside 24..120 and leaves a closed dock shut',
   expect((await deckRun($, 'width 50')).text).toBe('Squad deck width: 50.')
   expect(calls.opened).toEqual([])
 })
+
+test('/deck theme christmas toggles festive banner and status line', async ($, on) => {
+  const calls = await boot($, on)
+  expect(calls.status.at(-1)).toBe('squad 1▶ 1✓ 1✗')
+  expect((await deckRun($, 'theme christmas')).text).toBe('Squad deck theme: christmas.')
+  expect(calls.status.at(-1)).toBe('🎄 squad 1▶ 1✓ 1✗')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 60 } })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('🎄')
+  expect(drawn).toContain('🦌')
+  expect(drawn).toContain('🎅')
+  await ui.unmount()
+  expect((await deckRun($, 'theme off')).text).toBe('Squad deck theme: off.')
+  expect(calls.status.at(-1)).toBe('squad 1▶ 1✓ 1✗')
+})

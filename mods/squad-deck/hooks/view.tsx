@@ -1,6 +1,6 @@
 // The deck's drawing: calm, one accent, dim secondary text. Every function
 // takes the surface's element table (`$.ui.resolve(e)`) and plain data.
-import { bar, elapsed, needsYou, percent, progressText, summary, timeFraction, timeLimit, tokenFraction, tokens } from './deck'
+import { bar, christmasSky, elapsed, needsYou, percent, progressText, summary, timeFraction, timeLimit, tokenFraction, tokens } from './deck'
 import type { Kind, Perms, PlanProgress, Run, Shape } from './deck'
 
 type Ui = { Box: any; Text: any }
@@ -180,12 +180,67 @@ export function PlanRows({ Box, Text }: Ui, plans: PlanProgress[]) {
   })
 }
 
+const LIGHTS = ['★', '✦', '*', '✦'] as const
+const LIGHT_TONES = ['warning', 'error', 'success', 'warning'] as const
+
+function FestiveBanner({ Box, Text }: Ui, now: number, columns: number, shape: Shape) {
+  const step = Math.floor(Math.max(0, now) / 2) % 8
+  const light = LIGHTS[step % LIGHTS.length]
+  const toneA = LIGHT_TONES[step % LIGHT_TONES.length]
+  const toneB = LIGHT_TONES[(step + 2) % LIGHT_TONES.length]
+  const usable = Math.max(20, Math.min(100, Math.floor(columns || 40)))
+  const sideW = shape === 'mini' || usable < 32 ? 3 : 5
+  const { before, sleigh, after } = christmasSky(usable - sideW * 2, step)
+
+  return (
+    <Box marginBottom={shape === 'mini' ? 0 : 1}>
+      <Text wrap="truncate-end">
+        <Text color="success">🎄</Text>
+        {sideW === 5 && <Text color={toneA}>{light}</Text>}
+        {sideW === 5 && <Text color="success">▲</Text>}
+        <Text>{' '}</Text>
+        <Text dimColor>{before}</Text>
+        <Text>{sleigh}</Text>
+        <Text dimColor>{after}</Text>
+        <Text>{' '}</Text>
+        {sideW === 5 && <Text color="success">▲</Text>}
+        {sideW === 5 && <Text color={toneB}>{light}</Text>}
+        <Text color="success">🎄</Text>
+      </Text>
+    </Box>
+  )
+}
+
+function SnowLine({ Text }: Ui, columns: number, step: number, row: number) {
+  const w = Math.max(16, Math.min(100, Math.floor(columns || 40)))
+  let line = ''
+  for (let c = 0; c < w; c++) {
+    const h = (c * 11 + row * 7 - step * 3 + 96) % 19
+    line += h === 0 ? '❄' : h === 6 ? '·' : h === 13 ? '✦' : ' '
+  }
+
+  return (
+    <Text dimColor wrap="truncate-end">
+      {line}
+    </Text>
+  )
+}
+
 export function Deck(
   ui: Ui,
-  data: { runs: Run[]; now: number; perms: Perms; commands: string[]; plans: PlanProgress[]; shape: Shape },
+  data: {
+    runs: Run[]
+    now: number
+    perms: Perms
+    commands: string[]
+    plans: PlanProgress[]
+    shape: Shape
+    christmas?: boolean
+    columns?: number
+  },
 ) {
   const { Box, Text } = ui
-  const { runs, now, perms, commands, plans, shape } = data
+  const { runs, now, perms, commands, plans, shape, christmas = false, columns = 40 } = data
   const attention = needsYou(runs)
   const rows =
     shape === 'mini'
@@ -204,6 +259,7 @@ export function Deck(
 
   return (
     <Box flexDirection="column">
+      {christmas && FestiveBanner(ui, now, columns, shape)}
       {runs.length === 0 ? (
         <Text dimColor>No squad workers in this session yet.</Text>
       ) : (
@@ -236,21 +292,35 @@ export function Deck(
           ))}
         </Box>
       )}
+      {christmas && shape !== 'mini' && (
+        <Box flexDirection="column" marginTop={1}>
+          {SnowLine(ui, columns, Math.floor(Math.max(0, now) / 2) % 8, 1)}
+          {SnowLine(ui, columns, Math.floor(Math.max(0, now) / 2) % 8, 2)}
+        </Box>
+      )}
     </Box>
   )
 }
 
-export function Band({ Box, Text }: Ui, runs: Run[], plan?: PlanProgress) {
+export function Band({ Box, Text }: Ui, runs: Run[], plan?: PlanProgress, christmas = false, now = 0) {
   const newest = runs.find(run => run.state === 'running' && run.activity !== '')
   const finished = runs.filter(isFinished).length
+  const sparkle = Math.floor(Math.max(0, now) / 2) % 2 === 0 ? '❄' : '✦'
 
   return (
     <Box flexDirection="column">
       <Box>
+        {christmas && (
+          <Text>
+            <Text color="success">🎄</Text>
+            <Text dimColor>{sparkle} </Text>
+          </Text>
+        )}
         <Text dimColor>squad: </Text>
         {Bar({ Box, Text }, (plan?.done ?? finished) / Math.max(1, plan?.total ?? runs.length), 8, ACCENT)}
         <Text dimColor>{` ${plan === undefined ? `${finished}/${runs.length}` : progressText(plan.done, plan.total, '')} · `}</Text>
         {Totals({ Box, Text }, runs)}
+        {christmas && <Text dimColor>{' 🦌🎅'}</Text>}
       </Box>
       {newest !== undefined && (
         <Text wrap="truncate-end" dimColor>

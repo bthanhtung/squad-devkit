@@ -33,6 +33,7 @@ export type Kind = 'file' | 'shell' | 'other'
 export type Verdict = 'allow' | 'ask' | 'deny'
 export type Perms = Record<Kind, Record<Verdict, number>>
 export type Layout = 'auto' | 'compact' | 'wide' | 'mini'
+export type Theme = 'auto' | 'christmas' | 'off'
 
 declare module 'claude-code' {
   interface PluginState {
@@ -50,6 +51,7 @@ declare module 'claude-code' {
       perms: Shaped<Perms>
       commands: Shaped<string[]>
       layout: Shaped<Layout>
+      theme: Shaped<Theme>
       // Progress of this tab's active plans, newest first, at most two.
       plans: Shaped<PlanProgress[]>
     }

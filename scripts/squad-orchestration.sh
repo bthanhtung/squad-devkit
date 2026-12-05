@@ -72,7 +72,7 @@ dumb_term=0
 
 usage() {
   cat <<'EOF'
-Usage: squad-orchestration.sh [--once] [--since EPOCH] [--layout LAYOUT] [--root ID] [--flow-filter MODE] [--all-managers] [--focus] [WORKERS_DIR]
+Usage: squad-orchestration.sh [--once] [--since EPOCH] [--layout LAYOUT] [--root ID] [--flow-filter MODE] [--theme MODE] [--all-managers] [--focus] [WORKERS_DIR]
 
 Live terminal orchestration view showing manager and worker flow.
 
@@ -81,6 +81,7 @@ Live terminal orchestration view showing manager and worker flow.
   --layout LAYOUT      Layout to render: list, graph, g2, cards, pipeline, or tree (default: $SQUAD_ORCHESTRATION_LAYOUT or g2)
   --root ID            Start zoomed into sub-manager ID (Esc disabled)
   --flow-filter MODE   Flow filter: all, questions, or failures (default: $SQUAD_ORCHESTRATION_FLOW_FILTER or all)
+  --theme MODE         Seasonal theme: auto (Dec on), christmas, or off (default: $SQUAD_THEME or auto)
   --all-managers       Show every manager grouped by manager
   --focus              Show the main lane and waiting group
   -h, --help           Show this help
@@ -89,6 +90,7 @@ Interactive keys:
   o / g / w / c / t / Tab      Switch layout; p pins, f focuses, h expands history
   v                    Cycle Flow filter (all -> questions -> failures)
   e                    Toggle expanding '+N earlier' worker rows
+  x                    Toggle Christmas decorations
   1-9 / z / Esc        Zoom into sub-manager / cycle / unzoom
   j/k or arrows        Select worker; i details; Esc back
   d/r/s/m              Diff / report / stop (y/n) / monitor split
@@ -96,6 +98,7 @@ Interactive keys:
 
 Environment:
   SQUAD_ORCHESTRATION_LIVE=1  Keep live loop running even when stdout is not a TTY (for tests)
+  SQUAD_THEME=auto|christmas|off  Seasonal decoration mode (default: auto, active in December)
 EOF
 }
 
@@ -103,6 +106,15 @@ once=0
 since="${SQUAD_DEVKIT_SESSION_START:-0}"
 layout="${SQUAD_ORCHESTRATION_LAYOUT:-g2}"
 flow_filter="${SQUAD_ORCHESTRATION_FLOW_FILTER:-all}"
+theme_mode="${SQUAD_THEME:-auto}"
+xmas_enabled=0
+XMAS_STRIP=()
+XMAS_CACHE_KEY=""
+XMAS_PLAIN_ROWS=()
+XMAS_ROW_SAFE=()
+XMAS_ROW_DW=()
+XMAS_SNOW_COLS=0
+XMAS_SNOW_ROWS=0
 expand_earlier=0
 [[ "${SQUAD_ORCHESTRATION_EXPAND:-0}" == "1" ]] && expand_earlier=1
 locked_root=""
@@ -181,6 +193,17 @@ while (( $# > 0 )); do
     --flow-filter=*)
       flow_filter="${1#*=}"
       ;;
+    --theme)
+      if (( $# < 2 )); then
+        echo "Option --theme requires an argument" >&2
+        exit 2
+      fi
+      theme_mode="$2"
+      shift
+      ;;
+    --theme=*)
+      theme_mode="${1#*=}"
+      ;;
     -*)
       echo "Unknown option: $1" >&2
       exit 2
@@ -217,6 +240,35 @@ case "$flow_filter" in
     ;;
 esac
 
+resolve_xmas_enabled() {
+  case "${theme_mode:-auto}" in
+    christmas|CHRISTMAS|xmas|XMAS|on|ON|1)
+      xmas_enabled=1
+      ;;
+    off|OFF|none|NONE|0)
+      xmas_enabled=0
+      ;;
+    auto|AUTO|"")
+      if (( dumb_term == 0 )) && [[ -t 1 ]]; then
+        local m="${SQUAD_THEME_MONTH:-$(date +%m)}"
+        m="${m#0}"
+        if [[ "$m" == "12" ]]; then
+          xmas_enabled=1
+        else
+          xmas_enabled=0
+        fi
+      else
+        xmas_enabled=0
+      fi
+      ;;
+    *)
+      echo "Invalid theme: $theme_mode (expected auto, christmas, or off)" >&2
+      exit 2
+      ;;
+  esac
+}
+resolve_xmas_enabled
+
 if [[ -z "$workers_dir" ]]; then
   workers_dir=".squad/workers"
 fi
@@ -240,6 +292,7 @@ fi
 bold="" dim="" reverse="" reset=""
 c_manager="" c_running="" c_running_bright="" c_completed="" c_failed=""
 c_asking="" c_stale="" c_stopped="" c_brief="" c_answer="" c_question="" c_done=""
+c_xmas_red="" c_xmas_green="" c_xmas_gold="" c_xmas_snow=""
 
 if (( use_color == 1 )); then
   num_colors=8
@@ -266,6 +319,10 @@ if (( use_color == 1 )); then
     c_answer=$'\033[38;5;171m'
     c_question=$'\033[38;5;81m'
     c_done=$'\033[38;5;78m'
+    c_xmas_red=$'\033[1;38;5;196m'
+    c_xmas_green=$'\033[1;38;5;40m'
+    c_xmas_gold=$'\033[1;38;5;220m'
+    c_xmas_snow=$'\033[38;5;195m'
   else
     c_manager=$'\033[1;35m'
     c_running=$'\033[33m'
@@ -279,6 +336,10 @@ if (( use_color == 1 )); then
     c_answer=$'\033[35m'
     c_question=$'\033[36m'
     c_done=$'\033[32m'
+    c_xmas_red=$'\033[1;31m'
+    c_xmas_green=$'\033[1;32m'
+    c_xmas_gold=$'\033[1;33m'
+    c_xmas_snow=$'\033[37m'
   fi
 fi
 
@@ -305,6 +366,7 @@ ascii_frame() {
   s="${s//✓/v}"; s="${s//[✗×]/x}"; s="${s//[●◆•]/*}"; s="${s//○/o}"; s="${s//■/#}"
   s="${s//[▶▸›→↳]/>}"; s="${s//[◀⏎]/<}"; s="${s//▲/^}"; s="${s//▼/v}"
   s="${s//·/.}"; s="${s//…/.}"; s="${s//[—–]/-}"; s="${s//⏸/=}"; s="${s//⚠/!}"; s="${s//§/>}"
+  s="${s//[❄★]/*}"; s="${s//✦/+}"; s="${s//🎄//\\}"; s="${s//🦌/>o}"; s="${s//🎅/:D}"; s="${s//🛷/==}"
   local slash='/' backslash='\'
   s="${s//[⠋⠼]/|}"; s="${s//[⠙⠴]/$slash}"; s="${s//[⠹⠦⠇]/-}"; s="${s//[⠸⠧⠏]/$backslash}"
   if [[ "$s" == *[^$'\001'-$'\177']* ]]; then
@@ -6126,16 +6188,35 @@ build_base_frame_templates() {
   DIAG_T3=""
   DIAG_LINE_COUNT=0
 
-  local columns lines
+  local columns lines total_rows
   terminal_columns
   columns="$REPLY"
   terminal_lines
-  lines=$(( REPLY - 2 ))
+  total_rows="$REPLY"
+  lines=$(( total_rows - 2 ))
+  if (( xmas_enabled == 1 && details_open == 0 && history_open == 0 && columns >= 24 && total_rows >= 10 )); then
+    lines=$(( lines - 1 ))
+  fi
   (( lines >= 1 )) || lines=1
   ensure_pad_len "$columns"
 
   local rule_line="${DASHES_PAD:0:$columns}"
-  if [[ -n "$dim" ]]; then
+  if (( xmas_enabled == 1 && ascii_glyphs == 0 && columns >= 24 )); then
+    local rl="" ri=0
+    while (( ri < columns )); do
+      if (( ri > 2 && ri < columns - 2 && ri % 18 == 9 )); then
+        if (( use_color == 1 )); then
+          rl+="${c_xmas_snow}❄${reset}${dim}"
+        else
+          rl+="❄"
+        fi
+      else
+        rl+="─"
+      fi
+      ri=$(( ri + 1 ))
+    done
+    rule_line="${dim}${rl}${reset}"
+  elif [[ -n "$dim" ]]; then
     rule_line="${dim}${rule_line}${reset}"
   fi
 
@@ -6452,6 +6533,118 @@ build_base_frame_templates() {
   FRAME_TPL[3]="${top_block}${DIAG_T3}${flow_block}${legend_disp}"$'\n'
 }
 
+# Precompute 16 cached Christmas banner strips (trees, twinkling lights, drifting snow,
+# gliding reindeer & Santa sleigh) only when width/theme/color changes — zero per-frame work.
+build_xmas_strips() {
+  local cols="$1"
+  local cache_key="$cols:$use_color:$ascii_glyphs:$xmas_enabled"
+  if [[ "$XMAS_CACHE_KEY" == "$cache_key" ]]; then
+    return 0
+  fi
+  XMAS_CACHE_KEY="$cache_key"
+  XMAS_STRIP=()
+  if (( xmas_enabled == 0 || cols < 24 )); then
+    return 0
+  fi
+
+  local step left right sky_w sleigh sleigh_w span sleigh_x col h buf
+  local light_glyph light_col snow_col star_col
+  local lights_u=("★" "✦" "*" "✦")
+  local lights_a=("*" "+" "*" "o")
+
+  for (( step = 0; step < 16; step++ )); do
+    case $(( step % 4 )) in
+      0) light_col="$c_xmas_gold" ;;
+      1) light_col="$c_xmas_red" ;;
+      2) light_col="$c_xmas_snow" ;;
+      *) light_col="$c_xmas_green" ;;
+    esac
+    snow_col="$c_xmas_snow"
+    star_col="$c_xmas_gold"
+
+    if (( ascii_glyphs == 1 )); then
+      light_glyph="${lights_a[$(( step % 4 ))]}"
+      if (( cols >= 40 )); then
+        left="${c_xmas_green}/^\\${reset}${light_col}${light_glyph}${reset} "
+        right=" ${light_col}${light_glyph}${reset}${c_xmas_green}/^\\${reset}"
+        sky_w=$(( cols - 10 ))
+      else
+        left="${c_xmas_green}/^\\${reset}"
+        right="${c_xmas_green}/^\\${reset}"
+        sky_w=$(( cols - 6 ))
+      fi
+      if (( sky_w >= 12 )); then
+        sleigh="${c_xmas_gold}<o<${reset}${c_xmas_red}==:D${reset}"
+        sleigh_w=7
+      else
+        sleigh="${c_xmas_gold}<o${reset}${c_xmas_red}=:D${reset}"
+        sleigh_w=5
+      fi
+    else
+      light_glyph="${lights_u[$(( step % 4 ))]}"
+      if (( cols >= 44 )); then
+        left="🎄${light_col}${light_glyph}${reset}${c_xmas_green}▲${reset} "
+        right=" ${c_xmas_green}▲${reset}${light_col}${light_glyph}${reset}🎄"
+        sky_w=$(( cols - 10 ))
+      else
+        left="🎄 "
+        right=" 🎄"
+        sky_w=$(( cols - 6 ))
+      fi
+      if (( sky_w >= 14 )); then
+        sleigh="🦌🦌🛷🎅"
+        sleigh_w=8
+      else
+        sleigh="🦌🎅"
+        sleigh_w=4
+      fi
+    fi
+
+    span=$(( sky_w - sleigh_w ))
+    (( span >= 0 )) || span=0
+    if (( span > 0 )); then
+      sleigh_x=$(( span - (span * step) / 15 ))
+    else
+      sleigh_x=0
+    fi
+
+    buf=""
+    col=0
+    while (( col < sky_w )); do
+      if (( col == sleigh_x && sky_w >= sleigh_w )); then
+        buf+="$sleigh"
+        col=$(( col + sleigh_w ))
+        continue
+      fi
+      h=$(( (col * 7 + step * 5) % 19 ))
+      if (( h == 0 )); then
+        if (( ascii_glyphs == 1 )); then
+          buf+="${snow_col}*${reset}"
+        else
+          buf+="${snow_col}❄${reset}"
+        fi
+      elif (( h == 7 )); then
+        if (( ascii_glyphs == 1 )); then
+          buf+="${dim}.${reset}"
+        else
+          buf+="${dim}·${reset}"
+        fi
+      elif (( h == 13 )); then
+        if (( ascii_glyphs == 1 )); then
+          buf+="${star_col}+${reset}"
+        else
+          buf+="${star_col}✦${reset}"
+        fi
+      else
+        buf+=" "
+      fi
+      col=$(( col + 1 ))
+    done
+
+    XMAS_STRIP[$step]="${left}${buf}${right}"
+  done
+}
+
 render_cached_frame() {
   local LC_ALL=C
   local fnum="${1:-0}"
@@ -6461,6 +6654,13 @@ render_cached_frame() {
     spin_idx=$(( fnum % ${#SPINNER_GLYPHS[@]} ))
   fi
   local tpl="${FRAME_TPL[$step]}" row_w row_text
+  if [[ "$tpl" == *@@XMAS_BANNER@@* ]]; then
+    local xmas_idx=0
+    if (( use_anim == 1 )) || [[ -n "${SQUAD_ORCHESTRATION_FRAME:-}" ]]; then
+      xmas_idx=$(( fnum % 16 ))
+    fi
+    tpl="${tpl/@@XMAS_BANNER@@/${XMAS_STRIP[$xmas_idx]:-}}"
+  fi
   if [[ "$layout" == list && "$tpl" == *@@LIST_ROW_* ]]; then
     for row_w in "${LIST_WORKER_ORDER[@]}"; do
       row_text="${LIST_NORMAL_ROW[$row_w]}"
@@ -6485,10 +6685,104 @@ output_frame() {
   if (( ascii_glyphs == 1 )); then ascii_frame "$1"; else REPLY="$1"; fi
 }
 
+# Build a plain-text empty-space mask of the cached frame once per rebuild (every ~2s),
+# so 4 FPS top-to-bottom falling snow only lands on empty spaces and never touches text/borders.
+build_xmas_snow_mask() {
+  local cols="$1" rows="$2"
+  XMAS_PLAIN_ROWS=()
+  XMAS_ROW_SAFE=()
+  XMAS_ROW_DW=()
+  XMAS_SNOW_COLS=0
+  XMAS_SNOW_ROWS=0
+  if (( xmas_enabled == 0 || dumb_term == 1 || details_open == 1 || history_open == 1 || cols < 24 || rows < 10 )); then
+    return 0
+  fi
+  XMAS_SNOW_COLS="$cols"
+  XMAS_SNOW_ROWS="$rows"
+  local r=1 line plain rest
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    (( r <= rows )) || break
+    if [[ "$line" == *$'\033['* ]]; then
+      plain=""
+      rest="$line"
+      while [[ "$rest" == *$'\033['* ]]; do
+        plain+="${rest%%$'\033['*}"
+        rest="${rest#*$'\033['}"
+        rest="${rest#*m}"
+      done
+      plain+="$rest"
+    else
+      plain="$line"
+    fi
+    XMAS_PLAIN_ROWS[$r]="$plain"
+    if [[ "$plain" != *$DW_ODD* ]]; then
+      XMAS_ROW_SAFE[$r]=1
+      XMAS_ROW_DW[$r]=${#plain}
+    else
+      XMAS_ROW_SAFE[$r]=0
+      display_width "$plain"
+      XMAS_ROW_DW[$r]="$DW"
+    fi
+    r=$(( r + 1 ))
+  done <<< "${FRAME_TPL[0]%$'\n'}"
+}
+
+# Build O(flakes) cursor-positioned ANSI falling-snow overlay (rows 2..XMAS_SNOW_ROWS).
+# Emitted inside synchronized output (?2026h..?2026l) for zero flicker and <0.2% CPU.
+build_xmas_snow_overlay() {
+  REPLY=""
+  if (( xmas_enabled == 0 || dumb_term == 1 || details_open == 1 || history_open == 1 )); then
+    return 0
+  fi
+  local cols="$XMAS_SNOW_COLS" rows="$XMAS_SNOW_ROWS"
+  if (( cols < 24 || rows < 10 )); then
+    return 0
+  fi
+  local fnum="${1:-0}"
+  (( use_anim == 1 )) || [[ -n "${SQUAD_ORCHESTRATION_FRAME:-}" ]] || fnum=0
+  local snow_h=$(( rows - 1 ))
+  local n_flakes=$(( cols / 3 ))
+  (( n_flakes >= 16 )) || n_flakes=16
+  (( n_flakes <= 42 )) || n_flakes=42
+  local i row col sway span=$(( cols - 3 )) row_dw p fglyph fcol out=""
+  (( span >= 4 )) || return 0
+  for (( i = 0; i < n_flakes; i++ )); do
+    if (( i % 2 == 0 )); then
+      row=$(( 2 + (fnum + i * 7 + (i % 5) * 3) % snow_h ))
+    else
+      row=$(( 2 + ((fnum / 2) + i * 7 + (i % 5) * 3) % snow_h ))
+    fi
+    sway=$(( ((row + i) / 3) % 3 - 1 ))
+    col=$(( 2 + (i * 17 + 3 + sway + span) % span ))
+    row_dw="${XMAS_ROW_DW[$row]:-0}"
+    if (( col > row_dw + 1 )); then
+      :
+    elif (( ${XMAS_ROW_SAFE[$row]:-0} == 1 && col >= 2 && col < row_dw )); then
+      p="${XMAS_PLAIN_ROWS[$row]}"
+      [[ "${p:$((col - 2)):3}" == "   " ]] || continue
+    else
+      continue
+    fi
+    if (( i % 3 == 0 )); then
+      fglyph="❄"; (( ascii_glyphs == 1 )) && fglyph="*"
+      fcol="$c_xmas_snow"
+    elif (( i % 5 == 0 )); then
+      fglyph="✦"; (( ascii_glyphs == 1 )) && fglyph="+"
+      fcol="$c_xmas_gold"
+    else
+      fglyph="·"; (( ascii_glyphs == 1 )) && fglyph="."
+      fcol="$dim"
+    fi
+    out+=$'\033['"${row};${col}H${fcol}${fglyph}"
+  done
+  [[ -z "$out" ]] || out+="$reset"
+  REPLY="$out"
+}
+
 # Row separators and animation markers are bytes; avoid multibyte pattern scans.
 # A dumb terminal gets no escapes: each changed frame is printed after a blank line.
 draw_live_frame() {
-  local LC_ALL=C frame="$1" line output="" frame_rows=0 frame_tail=""
+  local LC_ALL=C frame="$1" snow_overlay="${2:-}" line output="" frame_rows=0 frame_tail=""
   if (( dumb_term == 1 )); then
     [[ "$frame" != "${LAST_DUMB_FRAME:-}" ]] || return 0
     LAST_DUMB_FRAME="$frame"
@@ -6503,7 +6797,7 @@ draw_live_frame() {
     frame_rows=$(( frame_rows + 1 ))
   done <<< "$frame"
   (( frame_rows >= FRAME_ROWS )) || frame_tail=$'\033['"$(( frame_rows + 1 ))"$';1H\033[J'
-  printf '\033[?2026h\033[H%s%s\033[?2026l' "$output" "$frame_tail"
+  printf '\033[?2026h\033[H%s%s%s\033[?2026l' "$output" "$frame_tail" "$snow_overlay"
 }
 
 # Ensure blocking writes on TTY stdout (prevents macOS PTY 1024-byte EAGAIN drops under ttyd/vhs)
@@ -6719,7 +7013,7 @@ build_frame_templates() {
   notify_questions
   terminal_columns; local cache_columns="$REPLY"
   terminal_lines; local cache_lines="$REPLY"
-  local render_key="$layout:$cache_columns:$cache_lines:$zoom_target:$focus:$history_expanded:$flow_filter:$expand_earlier:$AUTO_CLOSE_PINNED:$AUTO_CLOSE_COUNTING:$AUTO_CLOSE_REMAINING"
+  local render_key="$layout:$cache_columns:$cache_lines:$zoom_target:$focus:$history_expanded:$flow_filter:$expand_earlier:$xmas_enabled:$AUTO_CLOSE_PINNED:$AUTO_CLOSE_COUNTING:$AUTO_CLOSE_REMAINING"
   [[ "$layout" != g2 ]] || render_key+=":$selected_id:$g2_attention_only"
   if (( details_open == 0 && history_open == 0 )); then
     if [[ "${base_render_key:-}" != "$render_key" ]]; then base_frame_valid=0; fi
@@ -6813,8 +7107,14 @@ build_frame_templates() {
   [[ -z "$stop_pending" ]] || text="Stop $stop_pending? y/n"
   if [[ -n "$text" ]]; then trunc_str "$text" "$columns"; footer+="$REPLY"$'\n'; fi
   if [[ -n "$keys_hint" ]]; then trunc_str "$keys_hint" "$columns"; footer+="${dim}${REPLY}${reset}"$'\n'; fi
-  for n in 0 1 2 3; do FRAME_TPL[$n]+="$footer"; done
+  local xmas_prefix=""
+  if (( xmas_enabled == 1 && details_open == 0 && history_open == 0 && columns >= 24 && cache_lines >= 10 )); then
+    build_xmas_strips "$columns"
+    xmas_prefix="@@XMAS_BANNER@@"$'\n'
+  fi
+  for n in 0 1 2 3; do FRAME_TPL[$n]="${xmas_prefix}${FRAME_TPL[$n]}${footer}"; done
   clamp_frame_templates "$columns"
+  build_xmas_snow_mask "$columns" "$FRAME_ROWS"
 }
 
 # One-shot execution mode
@@ -7076,7 +7376,9 @@ while true; do
   [[ "$draw_fnum" =~ ^[0-9]+$ ]] || draw_fnum="$frame_counter"
   render_cached_frame "$draw_fnum"
   output_frame "$REPLY"
-  draw_live_frame "$REPLY"
+  live_frame_out="$REPLY"
+  build_xmas_snow_overlay "$draw_fnum"
+  draw_live_frame "$live_frame_out" "$REPLY"
 
   if (( first_frame == 1 )); then
     first_frame=0
@@ -7214,6 +7516,13 @@ while true; do
           ;;
         e|E)
           expand_earlier=$(( 1 - expand_earlier ))
+          need_template_rebuild=1
+          subframe=0
+          ;;
+        x|X)
+          xmas_enabled=$(( 1 - xmas_enabled ))
+          XMAS_CACHE_KEY=""
+          base_frame_valid=0
           need_template_rebuild=1
           subframe=0
           ;;

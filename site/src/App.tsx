@@ -1,3 +1,4 @@
+import { ChristmasOverlay } from "@/components/christmas-overlay";
 import { Demo } from "@/components/sections/demo";
 import { Engines } from "@/components/sections/engines";
 import { Faq } from "@/components/sections/faq";
@@ -27,6 +28,7 @@ export function App() {
         {t.skip}
       </button>
       <Nav />
+      <ChristmasOverlay />
       <main id="main" tabIndex={-1} className="focus:outline-none">
         <Hero />
         <Features />

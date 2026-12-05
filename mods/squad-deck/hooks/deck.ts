@@ -292,11 +292,49 @@ export function summary(runs: Run[]) {
   return { running, done, failed }
 }
 
-export function statusText(runs: Run[]): string | undefined {
+export function statusText(runs: Run[], christmas = false): string | undefined {
   if (runs.length === 0) return undefined
   const { running, done, failed } = summary(runs)
+  const prefix = christmas ? '🎄 ' : ''
 
-  return `squad ${running}▶ ${done}✓ ${failed}✗`
+  return `${prefix}squad ${running}▶ ${done}✓ ${failed}✗`
+}
+
+// --- Seasonal theme -------------------------------------------------------
+
+/** True during December in `auto` mode, or whenever explicitly enabled. */
+export function isChristmas(nowMs: number, choice?: string, envTheme?: string): boolean {
+  const pick = (choice !== undefined && choice !== '' && choice !== 'auto' ? choice : envTheme ?? 'auto')
+    .trim()
+    .toLowerCase()
+  if (pick === 'christmas' || pick === 'xmas' || pick === 'on' || pick === '1') return true
+  if (pick === 'off' || pick === 'none' || pick === '0') return false
+  if (!Number.isFinite(nowMs) || nowMs <= 0) return false
+
+  return new Date(nowMs).getMonth() === 11
+}
+
+/** Deterministic single-line Christmas sky (snow + gliding reindeer & Santa) for a given width and step. */
+export function christmasSky(width: number, step: number): { before: string; sleigh: string; after: string } {
+  const skyW = Math.max(4, Math.floor(width))
+  const s = ((Math.floor(step) % 8) + 8) % 8
+  const sleigh = skyW >= 14 ? '🦌🦌🛷🎅' : '🦌🎅'
+  const sleighW = skyW >= 14 ? 8 : 4
+  const span = Math.max(0, skyW - sleighW)
+  const pos = span > 0 ? span - Math.floor((span * s) / 7) : 0
+  const snowAt = (col: number) => {
+    const h = (col * 7 + s * 5) % 17
+    if (h === 0) return '❄'
+    if (h === 6) return '·'
+    if (h === 12) return '✦'
+    return ' '
+  }
+  let before = ''
+  for (let c = 0; c < pos; c++) before += snowAt(c)
+  let after = ''
+  for (let c = pos + sleighW; c < skyW; c++) after += snowAt(c)
+
+  return { before, sleigh, after }
 }
 
 // --- Layout ---------------------------------------------------------------

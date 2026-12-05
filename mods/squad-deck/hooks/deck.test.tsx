@@ -4,9 +4,11 @@ import {
   activity,
   addVerdict,
   bar,
+  christmasSky,
   clean,
   elapsed,
   emptyPerms,
+  isChristmas,
   isPlanPath,
   parsePlanTasks,
   parseStatus,
@@ -375,4 +377,20 @@ test('progress text for the plan rows and the band', () => {
   expect(progressText(3, 5, '')).toBe('3/5 · 60%')
   expect(progressText(5, 5)).toBe('5/5 tasks · 100%')
   expect(progressText(0, 0)).toBe('0/0 tasks · 0%')
+})
+
+test('christmas theme auto-enables in December and turns off after December', () => {
+  const dec = Date.UTC(2026, 11, 15, 12, 0, 0)
+  const jan = Date.UTC(2027, 0, 1, 12, 0, 0)
+  expect(isChristmas(dec)).toBe(true)
+  expect(isChristmas(jan)).toBe(false)
+  expect(isChristmas(jan, 'christmas')).toBe(true)
+  expect(isChristmas(dec, 'off')).toBe(false)
+  expect(isChristmas(jan, 'auto', 'christmas')).toBe(true)
+  expect(isChristmas(dec, 'auto', 'off')).toBe(false)
+
+  const a = christmasSky(24, 0)
+  const b = christmasSky(24, 5)
+  expect(a.sleigh).toBe('🦌🦌🛷🎅')
+  expect(a.before.length).not.toBe(b.before.length)
 })

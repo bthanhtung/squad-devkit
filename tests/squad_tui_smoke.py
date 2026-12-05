@@ -348,6 +348,92 @@ def main():
                 manager.wait()
             os.close(master)
             os.close(slave)
+
+        # Old ncurses `rep` workaround: no two adjacent cells repeat a non-ASCII glyph and pair.
+        try:
+            tui.COLOR, tui.REP_FIX = True, 'twin'
+            assert tui.rep_safe([('a███', 1), ('█─', 0), ('─', 0)]) == [('a█', 1), ('█', 1 + tui.TWIN), ('█', 1),
+                                                                      ('█─', 0), ('─', tui.TWIN)]
+            tui.COLOR, tui.REP_FIX = False, 'ascii'
+            assert tui.rep_safe([('┌──┐ █', 1), ('█░', 0)]) == [('┌--┐ ##░', 0)]
+        finally:
+            tui.COLOR, tui.REP_FIX = False, ''
+        ghostty = Path('/Applications/Ghostty.app/Contents/Resources/terminfo')
+        if ghostty.is_dir():
+            try:
+                master, slave = pty.openpty()
+            except OSError:
+                master = None  # pty blocked (sandbox): skip the live check
+            if master is not None:
+                output.clear()
+                process = None
+                try:
+                    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 118, 0, 0))
+                    env = {k: v for k, v in os.environ.items() if k not in ('LC_ALL', 'LC_CTYPE', 'SQUAD_ASCII', 'NO_COLOR',
+                                                                           'SQUAD_DEVKIT_MANAGER_WRAPPER_PID', 'SQUAD_WORKER_MONITOR_READY')}
+                    env.update(TERM='xterm-ghostty', TERMINFO=str(ghostty), LANG='en_US.UTF-8')
+                    process = subprocess.Popen([sys.executable, str(SCRIPT), '--db', str(db), '--interval', '0.2', '--layout', 'dash'],
+                                               stdin=slave, stdout=slave, stderr=slave, env=env)
+                    end = time.monotonic() + 1.5
+                    while time.monotonic() < end and process.poll() is None:
+                        drain()
+                        time.sleep(0.05)
+                    os.write(master, b'q')
+                    wait_for(lambda: (drain() or process.poll() is not None), process)
+                    drain()
+                    assert process.returncode == 0
+                finally:
+                    if process and process.poll() is None:
+                        process.kill()
+                        process.wait()
+                    os.close(master)
+                    os.close(slave)
+                data = bytes(output)
+                assert '█'.encode() in data and b'SQUAD-DEVKIT' in data, data[-400:]
+                data.decode('utf-8')  # strict: a truncated multibyte glyph raises
+                assert not re.search(rb'[\x80-\xff]\x1b\[\d+b', data), 'rep after a non-ASCII byte'
+
+        # Locale detection: LC_CTYPE=UTF-8 alone (Terminal.app default) is Unicode; LC_ALL=C is ASCII.
+        bare = {k: v for k, v in os.environ.items() if k not in ('LANG', 'LC_ALL', 'LC_CTYPE', 'SQUAD_ASCII')}
+        def snap(**extra):
+            return subprocess.check_output([sys.executable, str(SCRIPT), '--db', str(db), '--snapshot', '--layout', 'dash'],
+                                           env=dict(bare, **extra)).decode('utf-8')
+        unicode_text = snap(LC_CTYPE='UTF-8')
+        assert '█' in unicode_text or '─' in unicode_text
+        assert snap(LC_ALL='C').isascii() and snap().isascii() and snap(LC_ALL='C', LC_CTYPE='UTF-8').isascii()
+
+        # Seasonal Christmas mode: auto-on in December live, auto-off in January, exact width & ASCII safe.
+        saved_month = os.environ.get('SQUAD_THEME_MONTH')
+        try:
+            os.environ['SQUAD_THEME_MONTH'] = '12'
+            assert tui.resolve_christmas('auto', live=True) is True
+            assert tui.resolve_christmas('auto', live=False) is False
+            assert tui.resolve_christmas('off', live=True) is False
+            os.environ['SQUAD_THEME_MONTH'] = '01'
+            assert tui.resolve_christmas('auto', live=True) is False
+            assert tui.resolve_christmas('christmas', live=False) is True
+        finally:
+            if saved_month is None:
+                os.environ.pop('SQUAD_THEME_MONTH', None)
+            else:
+                os.environ['SQUAD_THEME_MONTH'] = saved_month
+        try:
+            for ascii_mode in (False, True):
+                tui.ASCII = ascii_mode
+                for layout in ('classic', 'dash'):
+                    for width in (20, 34, 45, 80, 120):
+                        f0 = tui.render_snapshot(dash_state, width, str(db), layout=layout, christmas=True, frame=0)
+                        f6 = tui.render_snapshot(dash_state, width, str(db), layout=layout, christmas=True, frame=6)
+                        assert all(tui.disp_width(line) <= width for line in f0.splitlines()), (ascii_mode, layout, width)
+                        assert not ascii_mode or f0.isascii(), (layout, width)
+                        if width >= 34:
+                            assert f0 != f6, (ascii_mode, layout, width)
+                            if not ascii_mode:
+                                assert '🎄' in f0 and '🎅' in f0 and '🦌' in f0
+                            else:
+                                assert '/^\\' in f0 and ':D' in f0
+        finally:
+            tui.ASCII = False
     print('squad TUI smoke: OK')
 
 

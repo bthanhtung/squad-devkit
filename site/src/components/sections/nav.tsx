@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { Menu, Moon, Sun, X } from "lucide-react";
+import { Menu, Moon, Snowflake, Sun, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { GithubIcon } from "@/components/icons";
 import { Container } from "@/components/layout";
+import { useChristmas } from "@/lib/christmas";
 import { REPO_URL } from "@/lib/links";
 import { useLang } from "@/lib/lang";
 import { useTheme } from "@/lib/theme";
@@ -17,6 +18,7 @@ function goHome(event: MouseEvent) {
 export function Nav() {
   const { t, lang, setLang } = useLang();
   const { theme, toggle } = useTheme();
+  const xmas = useChristmas();
   const [open, setOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
 
@@ -83,6 +85,19 @@ export function Nav() {
           >
             {t.langShort}
           </Button>
+          {xmas.available ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-pressed={xmas.active}
+              aria-label={xmas.active ? "Disable Christmas snow" : "Enable Christmas snow"}
+              title={xmas.active ? "Christmas mode: ON" : "Christmas mode: OFF"}
+              onClick={xmas.toggle}
+              className={xmas.active ? "text-sky-500" : "text-muted-foreground"}
+            >
+              <Snowflake className="size-5" aria-hidden="true" />
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size="icon"
