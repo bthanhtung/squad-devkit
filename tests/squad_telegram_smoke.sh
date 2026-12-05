@@ -569,6 +569,163 @@ SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] tiếp tục>' "$inject" || { cat "$inject" >&2; fail; }
 jq -e 'select(.method == "answerCallbackQuery") | .body.callback_query_id == "cb-1"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
 
+# Tab-label resolution, agy prompt context hint, case-insensitive /to, and /name (/rename).
+cat >"$bin/herdr" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == agent && "${2:-}" == list ]]; then
+  printf '{"result":{"agents":[{"pane_id":"w1:p99","tab_id":"w1:t9","agent":"agy","agent_status":"idle","state_change_seq":12,"cwd":"/tmp/ws-herdr","terminal_title_stripped":"agy --dangerously-skip-permissions"}]}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == tab && "${2:-}" == list ]]; then
+  printf '{"result":{"tabs":[{"tab_id":"w1:t9","label":"Demo Tab"}]}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == pane && "${2:-}" == list ]]; then
+  printf '{"result":{"panes":[{"pane_id":"w1:p99","label":""}]}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == pane && "${2:-}" == read ]]; then
+  printf '> [telegram] build chat app\nDone building.\n>\n'
+  exit 0
+fi
+printf 'herdr' >>"$FAKE_DIR/inject.log"
+printf ' <%s>' "$@" >>"$FAKE_DIR/inject.log"
+printf '\n' >>"$FAKE_DIR/inject.log"
+EOF
+chmod +x "$bin/herdr"
+reset_fake
+fixture "$(upd 305 42 private "/list")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+list="$(sent_texts)"
+[[ "$list" == *"Demo-Tab [agy · idle] &gt; build chat app"* ]] || { echo "$list" >&2; fail; }
+
+# Case-insensitive prefix /to and bare pane ID /to both deliver to w1:p99.
+reset_fake
+fixture "$(upd 306 42 private "/to demo hello prefix")" \
+  "$(upd 307 42 private "/to w1:p99 hello id")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] hello prefix>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] hello id>' "$inject" || { cat "$inject" >&2; fail; }
+
+# /name rejects pure digits, sets persistent alias + herdr pane rename, and '-' clears it.
+reset_fake
+fixture "$(upd 308 42 private "/name demo 123")" \
+  "$(upd 309 42 private "/name demo mybot")" \
+  "$(upd 310 42 private "/list")" \
+  "$(upd 311 42 private "/to MYBOT ping")" \
+  "$(upd 312 42 private "/name mybot -")" \
+  "$(upd 313 42 private "/list")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+out="$(sent_texts)"
+[[ "$out" == *"not all digits"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"Renamed Demo-Tab → mybot"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"mybot [agy · idle] &gt; build chat app"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"Cleared custom name for mybot"* ]] || { echo "$out" >&2; fail; }
+grep -qF 'herdr <pane> <rename> <w1:p99> <mybot>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] ping>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <rename> <w1:p99> <--clear>' "$inject" || { cat "$inject" >&2; fail; }
+
+# /new (default squad-devkit, agy skip-permission, claude, codex, exclude guard) and /close (confirm + cancel + force).
+for tool in squad-devkit agy claude codex; do
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/$tool"
+  chmod +x "$bin/$tool"
+done
+mkdir -p "$temp_directory/roots/appchat/.git" "$temp_directory/roots/secret-proj/.git" "$temp_directory/genws"
+printf '%s\n' "$temp_directory/roots/secret-proj" >>"$(dirname "$state")/telegram-exclude"
+cat >"$bin/herdr" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == workspace && "${2:-}" == list ]]; then
+  printf '{"result":{"workspaces":[{"workspace_id":"w1","focused":true}]}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == tab && "${2:-}" == create ]]; then
+  printf 'herdr' >>"$FAKE_DIR/inject.log"
+  printf ' <%s>' "$@" >>"$FAKE_DIR/inject.log"
+  printf '\n' >>"$FAKE_DIR/inject.log"
+  printf '{"result":{"tab":{"tab_id":"w1:t20"},"root_pane":{"pane_id":"w1:p101"}}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == agent && "${2:-}" == list ]]; then
+  printf '{"result":{"agents":[{"pane_id":"w1:p99","tab_id":"w1:t9","agent":"agy","agent_status":"idle","state_change_seq":12,"cwd":"/tmp/ws-herdr","terminal_title_stripped":"agy --dangerously-skip-permissions"}]}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == tab && "${2:-}" == list ]]; then
+  printf '{"result":{"tabs":[{"tab_id":"w1:t9","label":"Demo Tab"}]}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == pane && "${2:-}" == list ]]; then
+  printf '{"result":{"panes":[{"pane_id":"w1:p99","label":""}]}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == pane && "${2:-}" == read ]]; then
+  printf '> [telegram] build chat app\nDone building.\n>\n'
+  exit 0
+fi
+printf 'herdr' >>"$FAKE_DIR/inject.log"
+printf ' <%s>' "$@" >>"$FAKE_DIR/inject.log"
+printf '\n' >>"$FAKE_DIR/inject.log"
+EOF
+chmod +x "$bin/herdr"
+
+# /new default (squad-devkit), agy skip-permission in resolved project, codex with custom tab name, and excluded workspace block.
+reset_fake
+fixture "$(upd 320 42 private "/new")" \
+  "$(upd 321 42 private "/new agy appchat mychat")" \
+  "$(upd 322 42 private "/new codex - codex-lab")" \
+  "$(upd 323 42 private "/new secret-proj")" \
+  "$(upd 324 42 private "/new agy - 123")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force \
+  SQUAD_DEVKIT_PROJECT_ROOT="$temp_directory/roots" \
+  SQUAD_DEVKIT_GENERAL_WORKSPACE="$temp_directory/genws" \
+  run_once
+out="$(sent_texts)"
+appchat_real="$(cd "$temp_directory/roots/appchat" && pwd -P)"
+genws_real="$(cd "$temp_directory/genws" && pwd -P)"
+grep -qF "herdr <tab> <create> <--workspace> <w1> <--cwd> <$genws_real> <--label> <squad-devkit> <--no-focus>" "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <run> <w1:p101> <squad-devkit>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF "herdr <tab> <create> <--workspace> <w1> <--cwd> <$appchat_real> <--label> <mychat> <--no-focus>" "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <run> <w1:p101> <agy --dangerously-skip-permissions>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF "herdr <tab> <create> <--workspace> <w1> <--cwd> <$genws_real> <--label> <codex-lab> <--no-focus>" "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <run> <w1:p101> <codex>' "$inject" || { cat "$inject" >&2; fail; }
+! grep -qF "secret-proj" "$inject" || { cat "$inject" >&2; fail; }
+[[ "$out" == *"excluded from Telegram"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"not all digits"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"Đã mở tab mychat [agy]"* ]] || { echo "$out" >&2; fail; }
+jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[1][1].callback_data == "act:askclose:mychat")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+
+# /close asks confirmation via inline buttons; cancel does not close; confirm closes pane.
+reset_fake
+fixture "$(upd 325 42 private "/close demo")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+! grep -qF 'herdr <pane> <close>' "$inject" || { cat "$inject" >&2; fail; }
+jq -e 'select(.method == "sendMessage") | .body.reply_markup.inline_keyboard[0][0].callback_data == "act:closeyes:herdr:w1:p99"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+jq -e 'select(.method == "sendMessage") | .body.reply_markup.inline_keyboard[0][1].callback_data == "act:closeno:herdr:w1:p99"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+
+reset_fake
+cb_no='{"update_id":326,"callback_query":{"id":"cb-no","from":{"id":42,"is_bot":false},"message":{"message_id":901,"chat":{"id":42,"type":"private"}},"data":"act:closeno:herdr:w1:p99"}}'
+cb_yes='{"update_id":327,"callback_query":{"id":"cb-yes","from":{"id":42,"is_bot":false},"message":{"message_id":901,"chat":{"id":42,"type":"private"}},"data":"act:closeyes:herdr:w1:p99"}}'
+fixture "$cb_no" "$cb_yes"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+grep -qF 'herdr <pane> <close> <w1:p99>' "$inject" || { cat "$inject" >&2; fail; }
+out="$(sent_texts)"
+[[ "$out" == *"Đã hủy đóng tab."* && "$out" == *"Đã đóng Demo-Tab."* ]] || { echo "$out" >&2; fail; }
+
+# /close -f closes immediately without confirmation.
+reset_fake
+fixture "$(upd 328 42 private "/close demo -f")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+grep -qF 'herdr <pane> <close> <w1:p99>' "$inject" || { cat "$inject" >&2; fail; }
+
+# Worker outbox notification resolves HERDR_PANE_ID to live tab name + context and adds Read/List buttons.
+reset_fake
+HERDR_PANE_ID=w1:p99 tg_spool_put ".squad-devkit/manager-2" worker $'Worker dev-1 (dev · claude): ❌ Failed (exit 1)\n• Task: Build chat service\n• Project: appchat-demo'
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+out="$(sent_texts)"
+[[ "$out" == *"<b>Demo-Tab · &gt; build chat app</b>"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"• <b>Task:</b> Build chat service"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"• <b>Project:</b> appchat-demo"* ]] || { echo "$out" >&2; fail; }
+jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[0][0].callback_data == "act:read:Demo-Tab")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+
 # Unpaired: run refuses.
 rm -f "$SQUAD_DEVKIT_TELEGRAM_CONFIG"
 status=0
