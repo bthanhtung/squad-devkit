@@ -531,7 +531,7 @@ if [[ "${1:-}" == agent && "${2:-}" == list ]]; then
   exit 0
 fi
 if [[ "${1:-}" == pane && "${2:-}" == read ]]; then
-  printf '[telegram] hello herdr\nAll done! Updated 2 files.\n❯\n'
+  printf '[telegram] hello herdr\nAll done! Updated 2 files.\n────────────────────────────────────────────────\n>\n────────────────────────────────────────────────\n● [18:23:12] npm run preview running\n❯\n'
   exit 0
 fi
 printf 'herdr' >>"$FAKE_DIR/inject.log"
@@ -554,12 +554,14 @@ SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] hello herdr>' "$inject" || { cat "$inject" >&2; fail; }
 grep -qF 'herdr <pane> <send-keys> <w1:p99> <esc>' "$inject" || { cat "$inject" >&2; fail; }
 [[ "$(sent_texts)" == *"All done! Updated 2 files."* ]] || { sent_texts >&2; fail; }
+[[ "$(sent_texts)" != *"────────"* && "$(sent_texts)" != *"npm run preview running"* ]] || { sent_texts >&2; fail; }
 # Turn finishes (working -> idle, seq bumps): daemon auto-sends summary with inline buttons.
 reset_fake
 echo idle >"$FAKE_DIR/herdr_status"
 echo 11 >"$FAKE_DIR/herdr_seq"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 [[ "$(sent_texts)" == *"All done! Updated 2 files."* ]] || { sent_texts >&2; fail; }
+[[ "$(sent_texts)" != *"────────"* && "$(sent_texts)" != *"npm run preview running"* ]] || { sent_texts >&2; fail; }
 jq -e 'select(.method == "sendMessage") | .body.reply_markup.inline_keyboard[0][0].callback_data == "act:continue:herdr/w1:p99"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
 # Tapping the Continue inline button sends "tiếp tục" to that pane and answers the callback.
 reset_fake

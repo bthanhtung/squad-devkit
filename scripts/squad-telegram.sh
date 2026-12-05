@@ -628,9 +628,45 @@ check_herdr_watches() {
   done
 }
 
+# Clean raw terminal screen text for mobile Telegram reading: strips full-width
+# divider rules, empty input prompts, and TUI footer/background-task chrome.
+clean_screen_for_telegram() {
+  local raw="${1:-}" max_lines="${2:-35}"
+  tg_sanitize "$raw" 12000 | awk '
+    function is_rule(s) {
+      return (s ~ /^[[:space:]]*(─|━|═|┄|┈|╌|╍|-|_|=){6,}[[:space:]]*$/ ||
+              s ~ /^[[:space:]]*(╭|╮|╰|╯|┌|┐|└|┘|├|┤|┬|┴|┼|─|━|═|│|┃)+[[:space:]]*$/)
+    }
+    function is_chrome(s) {
+      return (s ~ /^[[:space:]]*(esc to cancel|Type your message|Press .* to |⚠ squad-deck:|squad [0-9]+ running|\[Opus |\[Sonnet |\[Haiku |ctrl\+|shift\+tab)/ ||
+              s ~ /^[[:space:]]*● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\]/ ||
+              s ~ /^[[:space:]]*(❯|>)[[:space:]]*$/)
+    }
+    {
+      line = $0
+      sub(/[[:space:]]+$/, "", line)
+      if (is_rule(line) || is_chrome(line)) next
+      # Shorten any long inline divider runs so they never wrap across mobile lines.
+      gsub(/(─|━|═){6,}/, "---", line)
+      if (line ~ /^[[:space:]]*$/) {
+        if (n > 0 && !prev_blank) { out[++n] = ""; prev_blank = 1 }
+        next
+      }
+      out[++n] = line
+      prev_blank = 0
+    }
+    END {
+      while (n > 0 && out[n] == "") n--
+      start = (n > max_l ? n - max_l + 1 : 1)
+      for (i = start; i <= n; i++) print out[i]
+    }' max_l="$max_lines" | squad_jq -Rrs 'if length > 3500 then "…" + .[length - 3499:] else . end' 2>/dev/null
+}
+
 # read_pane MANAGER_JSON [LINES]: capture recent screen text from herdr or tmux.
 read_pane() {
-  local entry="$1" lines="${2:-35}" label kind id socket pid source raw cleaned
+  local entry="$1" lines="${2:-35}" fetch_lines label kind id socket pid source raw cleaned
+  fetch_lines=$((lines * 3))
+  ((fetch_lines >= 90)) || fetch_lines=90
   label="$(jf "$entry" .label)"
   kind="$(jf "$entry" .pane.kind)"
   id="$(jf "$entry" .pane.id)"
@@ -647,17 +683,17 @@ read_pane() {
   case "$kind" in
     herdr)
       if [[ ! "$id" =~ ^[A-Za-z0-9._:-]+$ || "$id" == -* ]]; then reply "$label has an invalid pane."; return 1; fi
-      raw="$(run_limited 3 herdr pane read "$id" --source recent --lines "$lines" --format text || true)"
+      raw="$(run_limited 3 herdr pane read "$id" --source recent-unwrapped --lines "$fetch_lines" --format text || true)"
       ;;
     tmux)
       if [[ ! "$id" =~ ^%[0-9]+$ ]]; then reply "$label has an invalid pane."; return 1; fi
       local tmux_args=()
       [[ -z "$socket" ]] || tmux_args=(-S "$socket")
-      raw="$(run_limited 3 tmux ${tmux_args[@]+"${tmux_args[@]}"} capture-pane -p -t "$id" -S "-$lines" || true)"
+      raw="$(run_limited 3 tmux ${tmux_args[@]+"${tmux_args[@]}"} capture-pane -p -t "$id" -S "-$fetch_lines" || true)"
       ;;
     *) reply "$label has an unknown pane kind."; return 1 ;;
   esac
-  cleaned="$(tg_sanitize "$raw" 3500 | sed -e '/^[[:space:]]*$/d' | tail -n "$lines")"
+  cleaned="$(clean_screen_for_telegram "$raw" "$lines")"
   [[ -n "$cleaned" ]] || cleaned="(empty screen)"
   send_msg "$label" "" "$cleaned" "$label" "reply:$label" || log "send-failed read"
   log "read kind=$kind label=$label"
