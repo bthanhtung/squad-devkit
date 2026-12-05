@@ -645,12 +645,12 @@ Setup, in 5 steps:
 
 Phone commands:
 
-- `/list` numbers the live managers with their pane kind and running workers.
-- `/to <n|label> <text>` sends text to a manager (number from the last `/list`,
-  or an exact or unique-prefix label) and makes it the current one. Use the
-  number when a label contains spaces.
-- Plain text goes to the current manager. Replying to a bot message sends your
-  text to the manager that message came from.
+- `/list` numbers the live managers and any active agents running in `herdr` on this machine (with their pane kind, agent state, and running workers). Set `SQUAD_TELEGRAM_HERDR_DISCOVER=0` to hide non-squad `herdr` panes.
+- `/to <n|label> <text>` sends text to a manager or `herdr` pane (number from the last `/list`, or an exact or unique-prefix label) and makes it the current one. Use the number when a label contains spaces.
+- `/read [n|label]` (or `/screen`) captures and sends the last 35 lines of the pane's screen (defaults to the current target).
+- `/key [n|label] <Enter|Esc|C-c|Tab|Up|Down|Space>` sends one allowlisted control key to the pane.
+- **Auto-reply & quick-action buttons:** Claude Code managers push their reply via hook; auto-discovered `herdr` panes are watched after each Telegram message and automatically send a concise summary back to Telegram once their turn finishes (`working` → `idle`/`done`/`blocked`). Every reply includes inline buttons (`▶ Tiếp tục`, `📄 Đọc thêm`, `⏹ Dừng (Esc)`, `📋 /list`, or `✓ Yes (y)` / `✗ No (n)` when waiting for approval).
+- Plain text goes to the current target. Replying to a bot message (including `/read` output) sends your text to the target that message came from.
 - `/help` lists the commands. Text longer than 2000 characters is rejected.
 
 What it never does: it runs no shell command from Telegram, transfers no files,
@@ -1081,6 +1081,8 @@ Environment variables that tune a run. Related settings appear in the sections a
 | `SQUAD_WORKER_REPORT_LINES` | `40` | Maximum report lines printed by a worker |
 | `SQUAD_ORCHESTRATION_HOLD` | `SQUAD_WORKER_PANE_HOLD`, else `60` | Seconds before an idle orchestration pane closes itself (`0` = never) |
 | `SQUAD_THEME` | `auto` | Seasonal UI theme across orchestration, `squad-tui.py`, and `squad-deck`: `auto` (Christmas on in December, off in Jan–Nov), `christmas`, or `off` |
+| `SQUAD_DEVKIT_TELEGRAM` | `1` (when paired) | `0` disables [Telegram remote](#telegram-remote) for a session |
+| `SQUAD_TELEGRAM_HERDR_DISCOVER` | `1` | `0` disables auto-discovery of non-squad agents running in `herdr` |
 | `SQUAD_WORKER_PANE_HOLD` | `60` | Seconds a finished monitor pane stays open (`panes` view) |
 | `SQUAD_WORKER_WORKTREE` | `auto` | `0` disables git worktree isolation |
 | `SQUAD_WORKER_SANDBOX` | `1` | `0` disables engine sandbox (Codex and Claude workers) |

@@ -84,6 +84,9 @@ case "$method" in
     echo "$n" >"$FAKE_DIR/msgid"
     printf '{"ok":true,"result":{"message_id":%s}}\n200' "$n"
     ;;
+  answerCallbackQuery)
+    printf '{"ok":true,"result":true}\n200'
+    ;;
   *) printf '{"ok":false}\n404' ;;
 esac
 EOF
@@ -517,6 +520,55 @@ out="$(bash "$daemon_script" stop)"
 if kill -0 "$daemon_pid" 2>/dev/null; then fail; fi
 [[ "$(bash "$daemon_script" stop)" == "Not running" ]] || fail
 [[ "$(bash "$daemon_script" status)" == *"daemon: stopped"* ]] || fail
+
+# Auto-discovery of live herdr agents + /read + /key + auto-reply watcher + callback buttons.
+cat >"$bin/herdr" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == agent && "${2:-}" == list ]]; then
+  st="$(cat "$FAKE_DIR/herdr_status" 2>/dev/null || echo idle)"
+  seq="$(cat "$FAKE_DIR/herdr_seq" 2>/dev/null || echo 10)"
+  printf '{"result":{"agents":[{"pane_id":"w1:p99","agent":"agy","agent_status":"%s","state_change_seq":%s,"cwd":"/tmp/ws-herdr","terminal_title_stripped":"Demo Agent"}]}}\n' "$st" "$seq"
+  exit 0
+fi
+if [[ "${1:-}" == pane && "${2:-}" == read ]]; then
+  printf '[telegram] hello herdr\nAll done! Updated 2 files.\n❯\n'
+  exit 0
+fi
+printf 'herdr' >>"$FAKE_DIR/inject.log"
+printf ' <%s>' "$@" >>"$FAKE_DIR/inject.log"
+printf '\n' >>"$FAKE_DIR/inject.log"
+EOF
+chmod +x "$bin/herdr"
+reset_fake
+fixture "$(upd 300 42 private "/list")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+list="$(sent_texts)"
+[[ "$list" == *"herdr/w1:p99 [agy · idle] Demo Agent"* ]] || { echo "$list" >&2; fail; }
+reset_fake
+echo working >"$FAKE_DIR/herdr_status"
+echo 10 >"$FAKE_DIR/herdr_seq"
+fixture "$(upd 301 42 private "/to herdr/w1:p99 hello herdr")" \
+  "$(upd 302 42 private "/read")" \
+  "$(upd 303 42 private "/key Esc")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] hello herdr>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <send-keys> <w1:p99> <esc>' "$inject" || { cat "$inject" >&2; fail; }
+[[ "$(sent_texts)" == *"All done! Updated 2 files."* ]] || { sent_texts >&2; fail; }
+# Turn finishes (working -> idle, seq bumps): daemon auto-sends summary with inline buttons.
+reset_fake
+echo idle >"$FAKE_DIR/herdr_status"
+echo 11 >"$FAKE_DIR/herdr_seq"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+[[ "$(sent_texts)" == *"All done! Updated 2 files."* ]] || { sent_texts >&2; fail; }
+jq -e 'select(.method == "sendMessage") | .body.reply_markup.inline_keyboard[0][0].callback_data == "act:continue:herdr/w1:p99"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+# Tapping the Continue inline button sends "tiếp tục" to that pane and answers the callback.
+reset_fake
+cb_upd='{"update_id":304,"callback_query":{"id":"cb-1","from":{"id":42,"is_bot":false},"message":{"message_id":900,"chat":{"id":42,"type":"private"}},"data":"act:continue:herdr/w1:p99"}}'
+fixture "$cb_upd"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] tiếp tục>' "$inject" || { cat "$inject" >&2; fail; }
+jq -e 'select(.method == "answerCallbackQuery") | .body.callback_query_id == "cb-1"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+
 # Unpaired: run refuses.
 rm -f "$SQUAD_DEVKIT_TELEGRAM_CONFIG"
 status=0

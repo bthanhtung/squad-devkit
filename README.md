@@ -40,7 +40,7 @@ Supports macOS, Linux, WSL2, and Windows with Git Bash/MSYS2. Run `./install.sh`
 
 - **Squad deck.** A dashboard docks in the Claude Code manager and opens by itself while workers run. Use `/deck open`, `/deck close`, `/deck layout`, or `/deck theme auto|christmas|off`. Set `SQUAD_DEVKIT_DECK=0` to turn it off. See [squad deck](./docs/squad-devkit.md#squad-deck).
 - **Orchestration pane.** Switch between the `g` graph and the `w` swarm layout (Graph v2), or press `x` to toggle seasonal Christmas decorations (`SQUAD_THEME=auto` enables them automatically in December and turns them off from January). See [watching workers](./docs/squad-devkit.md#watching-workers).
-- **Phone.** Run `squad-devkit telegram setup`, then steer your managers from Telegram. See [Telegram remote](./docs/squad-devkit.md#telegram-remote).
+- **Phone.** Control every running manager and live `herdr` agent from Telegram with auto-reply summaries and quick-action buttons. See [Telegram remote](#telegram-remote) below or the [full guide](./docs/squad-devkit.md#telegram-remote).
 
 ## How it works
 
@@ -96,6 +96,35 @@ squad-worker --list                 # running workers and unmerged worktrees
 squad-worker --merge dev-1          # apply dev-1's worktree changes (uncommitted)
 squad-worker --stop dev-1           # or --stop all
 ```
+
+## Telegram remote
+
+Control every running squad-devkit manager (in `tmux` or `herdr`) and any live agent running in `herdr` right from your phone, with automatic turn-end reply summaries and quick-action buttons (`▶ Tiếp tục`, `📄 Đọc thêm`, `⏹ Dừng (Esc)`, `✓ Yes` / `✗ No`).
+
+### Setup (5 steps)
+
+1. In Telegram, message `@BotFather`, send `/newbot`, and copy your **bot token**.
+2. Pair your laptop (token input is hidden):
+   ```bash
+   squad-devkit telegram setup
+   ```
+3. Send the **6-digit pairing code** printed by the terminal to your bot in a private chat (only that private chat is allowed; pairing expires in 5 minutes).
+4. Start the daemon and check connected managers/agents:
+   ```bash
+   squad-devkit telegram start
+   squad-devkit telegram status   # stop anytime with: squad-devkit telegram stop
+   ```
+5. Start managers inside `herdr` or `tmux` (`squad-devkit --tmux /path/to/repo`), or keep using your existing `herdr` panes — they are discovered automatically.
+
+### Phone commands
+
+- `/list` — list all running managers and live `herdr` agents with numbers (`1`, `2`, …).
+- `/to <n|label> <text>` — send text to a target and make it current.
+- Plain text (or replying to any bot message) — sends directly to the current/replied target; bare `y`/`n`/`1`–`9` answers permission prompts directly.
+- `/read [n|label]` — capture the latest 35 lines from a pane's screen.
+- `/key [n|label] <Enter|Esc|C-c|Tab|Up|Down|Space>` — send an allowlisted control key.
+- Inline buttons under replies let you tap **Continue**, **Read more**, **Esc**, **Yes/No**, or **/list** without typing.
+- Exclude sensitive workspaces with `SQUAD_DEVKIT_TELEGRAM=0` or `~/.local/state/squad-devkit/telegram-exclude` (disable non-squad `herdr` discovery with `SQUAD_TELEGRAM_HERDR_DISCOVER=0`). See [Telegram remote](./docs/squad-devkit.md#telegram-remote) for security details.
 
 ## Learn more
 
