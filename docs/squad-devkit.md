@@ -645,10 +645,13 @@ Setup, in 5 steps:
 
 Phone commands:
 
-- `/list` numbers the live managers and any active agents running in `herdr` on this machine (with their pane kind, agent state, and running workers). Set `SQUAD_TELEGRAM_HERDR_DISCOVER=0` to hide non-squad `herdr` panes.
-- `/to <n|label> <text>` sends text to a manager or `herdr` pane (number from the last `/list`, or an exact or unique-prefix label) and makes it the current one. Use the number when a label contains spaces.
-- `/read [n|label]` (or `/screen`) captures and sends the last 35 lines of the pane's screen (defaults to the current target).
-- `/key [n|label] <Enter|Esc|C-c|Tab|Up|Down|Space>` sends one allowlisted control key to the pane.
+- `/list` numbers the live managers and any active agents running in `herdr` on this machine, resolving each pane's custom alias, `herdr` pane/tab name (or `herdr/<pane_id>` fallback), status, and context (terminal title, latest user prompt for CLIs like `agy`, or workspace folder). Set `SQUAD_TELEGRAM_HERDR_DISCOVER=0` to hide non-squad `herdr` panes.
+- `/new [agent] [project|-] [name]` (or `/open`) creates a new `herdr` tab and launches an allowlisted agent (`squad`/`squad-devkit` default, `agy` with `--dangerously-skip-permissions`, `agy-safe`, `claude`, `claude-yolo`, `codex`, `opencode`, `grok`). Resolves `<project>` across your project roots (defaulting to `~/.squad-devkit` when omitted or `-`), blocks workspaces listed in `telegram-exclude`, switches the current target to the new tab, and never executes arbitrary shell commands.
+- `/close <n|name>` asks for confirmation via inline buttons before closing the pane/tab (`herdr pane close` / `tmux kill-pane`); pass `-f` to close immediately.
+- `/to <n|name> <text>` sends text to a manager or `herdr` pane (number from the last `/list`, case-insensitive exact or unique-prefix name, or raw `herdr` pane ID like `w1:pDP`) and makes it the current one.
+- `/name <n|name> <new-name>` (or `/rename`) assigns a short persistent alias (stored in `$state_dir/aliases.tsv` and synced via `herdr pane rename` for `herdr` panes); pass `-` or `clear` to revert to the default tab/pane name.
+- `/read [n|name]` (or `/screen`) captures and sends the last 35 lines of the pane's screen (defaults to the current target).
+- `/key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>` sends one allowlisted control key to the pane.
 - **Auto-reply & quick-action buttons:** Claude Code managers push their reply via hook; auto-discovered `herdr` panes are watched after each Telegram message and automatically send a concise summary back to Telegram once their turn finishes (`working` → `idle`/`done`/`blocked`). Every reply includes inline buttons (`▶ Tiếp tục`, `📄 Đọc thêm`, `⏹ Dừng (Esc)`, `📋 /list`, or `✓ Yes (y)` / `✗ No (n)` when waiting for approval).
 - Plain text goes to the current target. Replying to a bot message (including `/read` output) sends your text to the target that message came from.
 - `/help` lists the commands. Text longer than 2000 characters is rejected.

@@ -118,11 +118,14 @@ Control every running squad-devkit manager (in `tmux` or `herdr`) and any live a
 
 ### Phone commands
 
-- `/list` — list all running managers and live `herdr` agents with numbers (`1`, `2`, …).
-- `/to <n|label> <text>` — send text to a target and make it current.
+- `/list` — list all running managers and live `herdr` agents with their tab/pane names, numbers (`1`, `2`, …), and latest context (`title` or recent prompt).
+- `/new [agent] [project|-] [name]` — open a new `herdr` tab with an allowlisted agent (`squad`/`squad-devkit` default, `agy` with `--dangerously-skip-permissions`, `agy-safe`, `claude`, `claude-yolo`, `codex`, `opencode`, `grok`), auto-resolving project repos and respecting `telegram-exclude`.
+- `/close <n|name>` — close a tab/pane with an inline confirmation button (pass `-f` to skip confirmation).
+- `/to <n|name> <text>` — send text to a target by number, name/prefix (case-insensitive), or pane ID and make it current.
+- `/name <n|name> <new-name>` (or `/rename`) — give any pane an easy short name (syncs with `herdr pane rename`; pass `-` to clear).
 - Plain text (or replying to any bot message) — sends directly to the current/replied target; bare `y`/`n`/`1`–`9` answers permission prompts directly.
-- `/read [n|label]` — capture the latest 35 lines from a pane's screen.
-- `/key [n|label] <Enter|Esc|C-c|Tab|Up|Down|Space>` — send an allowlisted control key.
+- `/read [n|name]` — capture the latest 35 lines from a pane's screen.
+- `/key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>` — send an allowlisted control key.
 - Inline buttons under replies let you tap **Continue**, **Read more**, **Esc**, **Yes/No**, or **/list** without typing.
 - Exclude sensitive workspaces with `SQUAD_DEVKIT_TELEGRAM=0` or `~/.local/state/squad-devkit/telegram-exclude` (disable non-squad `herdr` discovery with `SQUAD_TELEGRAM_HERDR_DISCOVER=0`). See [Telegram remote](./docs/squad-devkit.md#telegram-remote) for security details.
 
