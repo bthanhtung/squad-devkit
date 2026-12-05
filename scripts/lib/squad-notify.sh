@@ -21,7 +21,7 @@ squad_notify() {
   title="$(printf '%s' "${1:-}" | LC_ALL=C tr -d '[:cntrl:]')"
   body="$(
     export LC_ALL=C
-    body="$(printf '%s' "${2:-}" | tr -d '\000-\037\177')"
+    body="$(printf '%s' "${2:-}" | tr '\n' ' ' | tr -d '\000-\037\177')"
     if [[ "$body" == *[$'\200'-$'\377']* ]]; then
       if command -v python3 >/dev/null 2>&1 &&
         printf '%s' "$body" | python3 -c '

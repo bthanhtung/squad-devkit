@@ -96,7 +96,7 @@ _tg_spool_seq=0
 # named <epoch>-<pid>-<counter>-<random>.json, so they sort in send order.
 tg_spool_put() {
   tg_enabled || return 0
-  local label="${1:-}" kind="${2:-}" text="${3:-}" dir name tmp target files
+  local label="${1:-}" kind="${2:-}" text="${3:-}" pane_id="${HERDR_PANE_ID:-}" dir name tmp target files
   case "$kind" in reply | waiting | worker) ;; *) return 1 ;; esac
   label="$(tg_sanitize "$label" 200)"
   label="${label//$'\n'/ }"
@@ -110,8 +110,9 @@ tg_spool_put() {
     mkdir -p "$dir" || exit 1
     chmod 700 "$dir" 2>/dev/null || true
     tmp="$dir/.$name.tmp"
-    if ! squad_jq -n --arg label "$label" --arg kind "$kind" --arg text "$text" --argjson ts "$(date +%s)" \
-      '{label: $label, kind: $kind, text: $text, ts: $ts}' >"$tmp" 2>/dev/null; then
+    if ! squad_jq -n --arg label "$label" --arg kind "$kind" --arg text "$text" \
+      --arg pane_id "$pane_id" --argjson ts "$(date +%s)" \
+      '{label: $label, kind: $kind, text: $text, ts: $ts} + (if ($pane_id | length) > 0 then {pane_id: $pane_id} else {} end)' >"$tmp" 2>/dev/null; then
       rm -f "$tmp"
       exit 1
     fi

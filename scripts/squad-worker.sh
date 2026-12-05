@@ -1667,7 +1667,27 @@ finish_run() {
   [[ -z "$prompt_file" ]] || rm -f "$prompt_file"
   squad leave "$worker_id" >/dev/null 2>&1 || true
   if [[ -n "$status_file" ]] && (( suppress_notify == 0 )); then
-    squad_notify "Worker $worker_id" "${verify:+Verify: $verify. }Run finished (exit $exit_status)." || true
+    local _n_meta="" _n_status _n_body _n_task="" _n_proj=""
+    [[ -z "$role" ]] || _n_meta="$role"
+    [[ -z "$engine" ]] || _n_meta="${_n_meta:+$_n_meta · }$engine"
+    if (( exit_status == 0 )); then
+      _n_status="✅ Done (exit 0)"
+    else
+      _n_status="❌ Failed (exit $exit_status)"
+    fi
+    _n_body="$_n_status${verify:+ · Verify: $verify}"
+    if [[ -n "$title" ]]; then
+      _n_task="$(printf '%s' "$title" | tr '\n' ' ' | cut -c 1-100)"
+      _n_body+=$'\n'"• Task: $_n_task"
+    fi
+    if [[ -n "$project_directory" && "$project_directory" != "${SQUAD_DEVKIT_WORKSPACE:-}" ]]; then
+      _n_proj="$(basename "$project_directory")"
+      [[ -z "$_n_proj" ]] || _n_body+=$'\n'"• Project: $_n_proj"
+    fi
+    if (( exit_status != 0 )) && [[ -n "$stop_reason" ]]; then
+      _n_body+=$'\n'"• Reason: $stop_reason"
+    fi
+    squad_notify "Worker $worker_id${_n_meta:+ ($_n_meta)}" "$_n_body" || true
   fi
 }
 trap 'finish_run "$?"' EXIT
