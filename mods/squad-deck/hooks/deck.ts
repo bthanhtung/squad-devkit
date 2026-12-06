@@ -314,32 +314,47 @@ export function isChristmas(nowMs: number, choice?: string, envTheme?: string): 
   return new Date(nowMs).getMonth() === 11
 }
 
+const PHI = 0.6180339887498949
+
 /**
- * Build a discrete-particle falling-snow grid matching squad-orchestration's vertical snow physics:
- * each flake owns a fixed column (with gentle ±1 sway every 3 rows) and falls straight downward
- * row by row (fast foreground `❄`, half-speed `✦` stars and `·` background flakes).
+ * Build a discrete-particle falling-snow grid with golden-ratio column distribution
+ * (no modulo resonance / paired-flake clumping at any terminal width). Each flake owns
+ * a vertical column (gentle ±1 sway every 3 rows) and falls straight downward row by row.
  */
 export function snowGrid(width: number, height: number, frame: number): string[] {
   const w = Math.max(12, Math.floor(width))
   const h = Math.max(1, Math.floor(height))
   const f = Math.floor(Math.max(0, frame))
   const grid: string[][] = Array.from({ length: h }, () => Array.from({ length: w }, () => ' '))
-  const nFlakes = Math.max(14, Math.min(44, Math.floor(w / 3)))
+  const nFlakes = Math.max(12, Math.min(36, Math.round((w * h) / 24)))
   for (let i = 0; i < nFlakes; i++) {
     const speedFrame = i % 2 === 0 ? f : Math.floor(f / 2)
-    const row = (speedFrame + i * 7 + (i % 5) * 3) % h
+    const phase = (i * 11 + Math.floor((i * i) / 3)) % h
+    const row = (speedFrame + phase) % h
+    const baseCol = Math.floor((((i + 1) * PHI) % 1) * w)
     const sway = (Math.floor((row + i) / 3) % 3) - 1
-    const col = (((i * 17 + 3 + sway) % w) + w) % w
+    const col = (((baseCol + sway) % w) + w) % w
     const glyph = i % 3 === 0 ? '❄' : i % 5 === 0 ? '✦' : '·'
-    // Keep foreground ❄ on top of dimmer glyphs if two flakes meet.
-    if (grid[row][col] === ' ' || glyph === '❄') grid[row][col] = glyph
+    // Avoid placing flakes within 2 columns on the same row so snow never looks clumped.
+    if (grid[row][col] !== ' ' && glyph !== '❄') continue
+    let near = false
+    for (let dc = -2; dc <= 2; dc++) {
+      if (dc === 0) continue
+      const nc = col + dc
+      if (nc >= 0 && nc < w && grid[row][nc] !== ' ') {
+        near = true
+        break
+      }
+    }
+    if (near) continue
+    grid[row][col] = glyph
   }
 
   return grid.map(cells => cells.join(''))
 }
 
 /** Single row helper backed by vertical snowGrid. */
-export function snowRow(width: number, frame: number, row: number, height = 6): string {
+export function snowRow(width: number, frame: number, row: number, height = 4): string {
   const rows = snowGrid(width, height, frame)
   const idx = ((Math.floor(row) % rows.length) + rows.length) % rows.length
 
@@ -347,7 +362,7 @@ export function snowRow(width: number, frame: number, row: number, height = 6): 
 }
 
 /** Deterministic single-line Christmas sky (vertical snow + smoothly gliding reindeer & Santa). */
-export function christmasSky(width: number, frame: number, row = 0, height = 6): { before: string; sleigh: string; after: string } {
+export function christmasSky(width: number, frame: number, row = 0, height = 4): { before: string; sleigh: string; after: string } {
   const skyW = Math.max(4, Math.floor(width))
   const f = Math.floor(Math.max(0, frame))
   const sleigh = skyW >= 14 ? '🦌🦌🛷🎅' : '🦌🎅'

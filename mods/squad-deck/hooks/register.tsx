@@ -453,6 +453,10 @@ export const register: Register = on => {
     const nowSec = await read($, now)
     const animFrame = await read($, frame)
     const christmas = isChristmas(nowSec * 1000, await read($, theme), await readEnvTheme($))
+    if (christmas && (await isSquadSession($))) {
+      ensureTimer($)
+      syncAnimTimer($, true)
+    }
 
     return Deck(ui, {
       runs: list,
@@ -477,10 +481,15 @@ export const register: Register = on => {
     const animFrame = await read($, frame)
     const cols = e.viewport?.columns ?? terminalColumns
     const christmas = isChristmas(nowSec * 1000, await read($, theme), await readEnvTheme($))
+    const inSquad = await isSquadSession($)
+    if (christmas && inSquad) {
+      ensureTimer($)
+      syncAnimTimer($, true)
+    }
     if (list.length > 0 && (await read($, isActive))) {
       return Band($.ui.resolve(e), list, (await read($, plans))[0], christmas, animFrame, cols)
     }
-    if (christmas && (await isSquadSession($))) {
+    if (christmas && inSquad) {
       return FestiveIdleBand($.ui.resolve(e), animFrame, cols)
     }
     return next(e)

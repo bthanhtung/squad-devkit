@@ -395,11 +395,15 @@ test('christmas theme auto-enables in December and turns off after December', ()
   expect(a.sleigh).toBe('🦌🦌🛷🎅')
   expect(a.before.length).not.toBe(b.before.length)
 
-  // Verify discrete snowflakes fall vertically downward from row 0 -> row 1 at the same column.
-  const g0 = snowGrid(40, 6, 0)
-  const g1 = snowGrid(40, 6, 1)
-  expect(g0).toHaveLength(6)
-  expect(g1).toHaveLength(6)
-  expect(g0[0][2]).toBe('❄')
-  expect(g1[1][2]).toBe('❄')
+  // Verify discrete snowflakes fall vertically downward from row 0 -> row 1 without clumping.
+  const g0 = snowGrid(171, 4, 0)
+  const g1 = snowGrid(171, 4, 1)
+  expect(g0).toHaveLength(4)
+  expect(g1).toHaveLength(4)
+  const col0 = g0[0].indexOf('❄')
+  expect(col0).toBeGreaterThanOrEqual(0)
+  expect(g1[1][col0]).toBe('❄')
+  for (const row of g0) {
+    expect(row).not.toMatch(/[❄✦·]{2}/)
+  }
 })

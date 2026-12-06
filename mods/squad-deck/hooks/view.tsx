@@ -247,18 +247,11 @@ function SnowRowText(ui: Ui, line: string, key?: string) {
 }
 
 export function FestiveIdleBand(ui: Ui, frame: number, columns: number) {
-  const { Box } = ui
-  // Leave 8 cols margin for Claude Code's AbovePrompt padding + [-] control so the right 🎄 never clips.
+  // Single clean animated skyline row above the prompt (sleigh gliding + twinkling trees,
+  // no awkward hanging snow rows in AbovePrompt). Full vertical snowfall lives in /deck & worker panes.
   const w = Math.max(28, Math.min(220, Math.floor((columns || 80) - 8)))
-  const height = 6
-  const rows = snowGrid(w, height, frame)
 
-  return (
-    <Box flexDirection="column">
-      {FestiveBanner(ui, frame, w, 'compact', 0, 0, height)}
-      {rows.slice(1).map((line, i) => SnowRowText(ui, line, `snow-${i}`))}
-    </Box>
-  )
+  return FestiveBanner(ui, frame, w, 'compact', 0, 0, 4)
 }
 
 export function Deck(
@@ -344,12 +337,10 @@ export function Band({ Box, Text }: Ui, runs: Run[], plan?: PlanProgress, christ
   const finished = runs.filter(isFinished).length
   const sparkle = Math.floor(Math.max(0, frame)) % 2 === 0 ? '❄' : '✦'
   const w = Math.max(28, Math.min(220, Math.floor((columns || 80) - 8)))
-  const snowRows = christmas ? snowGrid(w, 4, frame) : []
 
   return (
     <Box flexDirection="column">
       {christmas && FestiveBanner({ Box, Text }, frame, w, 'compact', 0, 0, 4)}
-      {christmas && snowRows.slice(1).map((line, i) => SnowRowText({ Box, Text }, line, `band-snow-${i}`))}
       <Box>
         {christmas && (
           <Text>
