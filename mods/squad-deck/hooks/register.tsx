@@ -24,10 +24,11 @@ import {
   statusText,
 } from './deck'
 import type { PlanProgress, Run } from './deck'
-import { Band, Deck } from './view'
+import { Band, Deck, FestiveIdleBand } from './view'
 
 const PANE = 'squad-deck'
 const EVERY_MS = 2000
+const ANIM_MS = 350
 const LINGER_MS = 60_000 // the pane and the band stay this long after the last worker stops
 const IDLE_EVERY = 5 // while nothing is open and no worker is known: every 10 s
 const MAX_TAILS = 8
@@ -45,6 +46,7 @@ const UNKNOWN_WIDTH = 40
 // Change a tag when the shape of a value changes: an older one reads as the initial.
 const runs = atom({ plugin: 'squad-deck', key: 'runs' } as const, [], { shape: 'runs-2' })
 const now = atom({ plugin: 'squad-deck', key: 'now' } as const, 0)
+const frame = atom({ plugin: 'squad-deck', key: 'frame' } as const, 0)
 const since = atom({ plugin: 'squad-deck', key: 'since' } as const, 0)
 const isDocked = atom({ plugin: 'squad-deck', key: 'isDocked' } as const, false)
 const isActive = atom({ plugin: 'squad-deck', key: 'isActive' } as const, false)
@@ -64,6 +66,7 @@ const theme = atom({ plugin: 'squad-deck', key: 'theme' } as const, 'auto', {
 
 // Caches and the timer belong to this load of the module; a reload starts them over.
 let timer: { cancel: () => void } | undefined
+let animTimer: { cancel: () => void } | undefined
 let tick = 0
 let isBusy = false
 // The terminal's columns as the last command or render reported them; 0 until one has.
@@ -296,12 +299,13 @@ async function refresh($: any, isForced = false): Promise<void> {
       await update($, plans, () => progress)
     }
     const christmas = isChristmas(clock, await read($, theme), await readEnvTheme($))
-    if (running.length > 0 || (christmas && isOpen) || JSON.stringify(list) !== JSON.stringify(before)) {
+    syncAnimTimer($, christmas)
+    if (running.length > 0 || christmas || JSON.stringify(list) !== JSON.stringify(before)) {
       await update($, runs, () => list)
       await update($, now, () => Math.floor(clock / 1000))
     }
     if ((await read($, isActive)) !== active) await update($, isActive, () => active)
-    const text = active ? statusText(list, christmas) : undefined
+    const text = active ? statusText(list, christmas) : (christmas ? '🎄 squad ready ❄' : undefined)
     if (text !== shownStatus) {
       shownStatus = text
       $.ui.status(text)
@@ -311,6 +315,24 @@ async function refresh($: any, isForced = false): Promise<void> {
     $.ui.log(`squad-deck: refresh failed: ${String(error).slice(0, 200)}`, { to: 'debug' })
   } finally {
     isBusy = false
+  }
+}
+
+// Lightweight 2 FPS animation ticker (pure atom increment, zero disk/process I/O),
+// active only while Christmas theme is enabled.
+function syncAnimTimer($: any, enabled: boolean): void {
+  if (!enabled) {
+    animTimer?.cancel()
+    animTimer = undefined
+    return
+  }
+  if (animTimer !== undefined) return
+  try {
+    animTimer = $.clock.every(ANIM_MS, () => {
+      void update($, frame, f => (f + 1) % 10_000).catch(() => undefined)
+    })
+  } catch {
+    animTimer = undefined
   }
 }
 
@@ -429,11 +451,13 @@ export const register: Register = on => {
     const list = await read($, runs)
     const choice = await read($, layout)
     const nowSec = await read($, now)
+    const animFrame = await read($, frame)
     const christmas = isChristmas(nowSec * 1000, await read($, theme), await readEnvTheme($))
 
     return Deck(ui, {
       runs: list,
       now: nowSec,
+      frame: animFrame,
       perms: await read($, perms),
       commands: await read($, commands),
       plans: await read($, plans),
@@ -445,13 +469,20 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     noteColumns(e.viewport?.columns)
-    const list = await read($, runs)
-    if (e.props.hasSurvey || list.length === 0 || !(await read($, isActive)) || (await read($, isDocked))) {
+    if (e.props.hasSurvey || (await read($, isDocked))) {
       return next(e)
     }
+    const list = await read($, runs)
     const nowSec = await read($, now)
+    const animFrame = await read($, frame)
+    const cols = e.viewport?.columns ?? terminalColumns
     const christmas = isChristmas(nowSec * 1000, await read($, theme), await readEnvTheme($))
-
-    return Band($.ui.resolve(e), list, (await read($, plans))[0], christmas, nowSec)
+    if (list.length > 0 && (await read($, isActive))) {
+      return Band($.ui.resolve(e), list, (await read($, plans))[0], christmas, animFrame, cols)
+    }
+    if (christmas && (await isSquadSession($))) {
+      return FestiveIdleBand($.ui.resolve(e), animFrame, cols)
+    }
+    return next(e)
   })
 }

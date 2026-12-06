@@ -314,25 +314,49 @@ export function isChristmas(nowMs: number, choice?: string, envTheme?: string): 
   return new Date(nowMs).getMonth() === 11
 }
 
-/** Deterministic single-line Christmas sky (snow + gliding reindeer & Santa) for a given width and step. */
-export function christmasSky(width: number, step: number): { before: string; sleigh: string; after: string } {
+/**
+ * Build a discrete-particle falling-snow grid matching squad-orchestration's vertical snow physics:
+ * each flake owns a fixed column (with gentle ±1 sway every 3 rows) and falls straight downward
+ * row by row (fast foreground `❄`, half-speed `✦` stars and `·` background flakes).
+ */
+export function snowGrid(width: number, height: number, frame: number): string[] {
+  const w = Math.max(12, Math.floor(width))
+  const h = Math.max(1, Math.floor(height))
+  const f = Math.floor(Math.max(0, frame))
+  const grid: string[][] = Array.from({ length: h }, () => Array.from({ length: w }, () => ' '))
+  const nFlakes = Math.max(14, Math.min(44, Math.floor(w / 3)))
+  for (let i = 0; i < nFlakes; i++) {
+    const speedFrame = i % 2 === 0 ? f : Math.floor(f / 2)
+    const row = (speedFrame + i * 7 + (i % 5) * 3) % h
+    const sway = (Math.floor((row + i) / 3) % 3) - 1
+    const col = (((i * 17 + 3 + sway) % w) + w) % w
+    const glyph = i % 3 === 0 ? '❄' : i % 5 === 0 ? '✦' : '·'
+    // Keep foreground ❄ on top of dimmer glyphs if two flakes meet.
+    if (grid[row][col] === ' ' || glyph === '❄') grid[row][col] = glyph
+  }
+
+  return grid.map(cells => cells.join(''))
+}
+
+/** Single row helper backed by vertical snowGrid. */
+export function snowRow(width: number, frame: number, row: number, height = 6): string {
+  const rows = snowGrid(width, height, frame)
+  const idx = ((Math.floor(row) % rows.length) + rows.length) % rows.length
+
+  return rows[idx]
+}
+
+/** Deterministic single-line Christmas sky (vertical snow + smoothly gliding reindeer & Santa). */
+export function christmasSky(width: number, frame: number, row = 0, height = 6): { before: string; sleigh: string; after: string } {
   const skyW = Math.max(4, Math.floor(width))
-  const s = ((Math.floor(step) % 8) + 8) % 8
+  const f = Math.floor(Math.max(0, frame))
   const sleigh = skyW >= 14 ? '🦌🦌🛷🎅' : '🦌🎅'
   const sleighW = skyW >= 14 ? 8 : 4
   const span = Math.max(0, skyW - sleighW)
-  const pos = span > 0 ? span - Math.floor((span * s) / 7) : 0
-  const snowAt = (col: number) => {
-    const h = (col * 7 + s * 5) % 17
-    if (h === 0) return '❄'
-    if (h === 6) return '·'
-    if (h === 12) return '✦'
-    return ' '
-  }
-  let before = ''
-  for (let c = 0; c < pos; c++) before += snowAt(c)
-  let after = ''
-  for (let c = pos + sleighW; c < skyW; c++) after += snowAt(c)
+  const pos = span > 0 ? span - ((f * 2) % (span + 1)) : 0
+  const bg = snowRow(skyW, f, row, height)
+  const before = bg.slice(0, pos)
+  const after = bg.slice(pos + sleighW, skyW)
 
   return { before, sleigh, after }
 }

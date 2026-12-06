@@ -1,6 +1,6 @@
 // The deck's drawing: calm, one accent, dim secondary text. Every function
 // takes the surface's element table (`$.ui.resolve(e)`) and plain data.
-import { bar, christmasSky, elapsed, needsYou, percent, progressText, summary, timeFraction, timeLimit, tokenFraction, tokens } from './deck'
+import { bar, christmasSky, elapsed, needsYou, percent, progressText, snowGrid, summary, timeFraction, timeLimit, tokenFraction, tokens } from './deck'
 import type { Kind, Perms, PlanProgress, Run, Shape } from './deck'
 
 type Ui = { Box: any; Text: any }
@@ -183,46 +183,81 @@ export function PlanRows({ Box, Text }: Ui, plans: PlanProgress[]) {
 const LIGHTS = ['★', '✦', '*', '✦'] as const
 const LIGHT_TONES = ['warning', 'error', 'success', 'warning'] as const
 
-function FestiveBanner({ Box, Text }: Ui, now: number, columns: number, shape: Shape) {
-  const step = Math.floor(Math.max(0, now) / 2) % 8
+function renderSnowSegments({ Text }: Ui, text: string) {
+  // Split into bright foreground flakes (❄), golden stars (✦), and dim background (·/spaces)
+  // matching squad-orchestration's snow palette.
+  const runs: { kind: 'bright' | 'star' | 'dim'; text: string }[] = []
+  for (const ch of text) {
+    const kind = ch === '❄' ? 'bright' : ch === '✦' ? 'star' : 'dim'
+    const prev = runs[runs.length - 1]
+    if (prev !== undefined && prev.kind === kind) prev.text += ch
+    else runs.push({ kind, text: ch })
+  }
+
+  return runs.map((seg, i) =>
+    seg.kind === 'bright' ? (
+      <Text key={i} bold>{seg.text}</Text>
+    ) : seg.kind === 'star' ? (
+      <Text key={i} color="warning">{seg.text}</Text>
+    ) : (
+      <Text key={i} dimColor>{seg.text}</Text>
+    ),
+  )
+}
+
+function FestiveBanner(ui: Ui, frame: number, columns: number, shape: Shape, marginBottom?: number, row = 0, height = 6) {
+  const { Box, Text } = ui
+  const step = Math.floor(Math.max(0, frame))
   const light = LIGHTS[step % LIGHTS.length]
   const toneA = LIGHT_TONES[step % LIGHT_TONES.length]
   const toneB = LIGHT_TONES[(step + 2) % LIGHT_TONES.length]
-  const usable = Math.max(20, Math.min(100, Math.floor(columns || 40)))
-  const sideW = shape === 'mini' || usable < 32 ? 3 : 5
-  const { before, sleigh, after } = christmasSky(usable - sideW * 2, step)
+  const usable = Math.max(20, Math.min(220, Math.floor(columns || 60)))
+  // Exact terminal display width per side: 🎄(2) + light(1) + ▲(1) + space(1) = 5, or 🎄(2) + space(1) = 3.
+  const fullSide = shape !== 'mini' && usable >= 32
+  const sideW = fullSide ? 5 : 3
+  const { before, sleigh, after } = christmasSky(usable - sideW * 2, step, row, height)
 
   return (
-    <Box marginBottom={shape === 'mini' ? 0 : 1}>
+    <Box marginBottom={marginBottom ?? (shape === 'mini' ? 0 : 1)}>
       <Text wrap="truncate-end">
         <Text color="success">🎄</Text>
-        {sideW === 5 && <Text color={toneA}>{light}</Text>}
-        {sideW === 5 && <Text color="success">▲</Text>}
+        {fullSide && <Text color={toneA}>{light}</Text>}
+        {fullSide && <Text color="success">▲</Text>}
         <Text>{' '}</Text>
-        <Text dimColor>{before}</Text>
+        {renderSnowSegments(ui, before)}
         <Text>{sleigh}</Text>
-        <Text dimColor>{after}</Text>
+        {renderSnowSegments(ui, after)}
         <Text>{' '}</Text>
-        {sideW === 5 && <Text color="success">▲</Text>}
-        {sideW === 5 && <Text color={toneB}>{light}</Text>}
+        {fullSide && <Text color="success">▲</Text>}
+        {fullSide && <Text color={toneB}>{light}</Text>}
         <Text color="success">🎄</Text>
       </Text>
     </Box>
   )
 }
 
-function SnowLine({ Text }: Ui, columns: number, step: number, row: number) {
-  const w = Math.max(16, Math.min(100, Math.floor(columns || 40)))
-  let line = ''
-  for (let c = 0; c < w; c++) {
-    const h = (c * 11 + row * 7 - step * 3 + 96) % 19
-    line += h === 0 ? '❄' : h === 6 ? '·' : h === 13 ? '✦' : ' '
-  }
+function SnowRowText(ui: Ui, line: string, key?: string) {
+  const { Text } = ui
 
   return (
-    <Text dimColor wrap="truncate-end">
-      {line}
+    <Text key={key} wrap="truncate-end">
+      {renderSnowSegments(ui, line)}
     </Text>
+  )
+}
+
+export function FestiveIdleBand(ui: Ui, frame: number, columns: number) {
+  const { Box } = ui
+  // Leave 8 cols margin for Claude Code's AbovePrompt padding + [-] control so the right 🎄 never clips.
+  const w = Math.max(28, Math.min(220, Math.floor((columns || 80) - 8)))
+  const height = 6
+  const rows = snowGrid(w, height, frame)
+
+  return (
+    <Box flexDirection="column">
+      {FestiveBanner(ui, frame, w, 'compact', 0, 0, height)}
+      {rows.slice(1).map((line, i) => SnowRowText(ui, line, `snow-${i}`))}
+    </Box>
   )
 }
 
@@ -231,6 +266,7 @@ export function Deck(
   data: {
     runs: Run[]
     now: number
+    frame?: number
     perms: Perms
     commands: string[]
     plans: PlanProgress[]
@@ -240,7 +276,7 @@ export function Deck(
   },
 ) {
   const { Box, Text } = ui
-  const { runs, now, perms, commands, plans, shape, christmas = false, columns = 40 } = data
+  const { runs, now, frame = 0, perms, commands, plans, shape, christmas = false, columns = 40 } = data
   const attention = needsYou(runs)
   const rows =
     shape === 'mini'
@@ -259,7 +295,7 @@ export function Deck(
 
   return (
     <Box flexDirection="column">
-      {christmas && FestiveBanner(ui, now, columns, shape)}
+      {christmas && FestiveBanner(ui, frame, columns, shape, undefined, 0, 4)}
       {runs.length === 0 ? (
         <Text dimColor>No squad workers in this session yet.</Text>
       ) : (
@@ -294,21 +330,26 @@ export function Deck(
       )}
       {christmas && shape !== 'mini' && (
         <Box flexDirection="column" marginTop={1}>
-          {SnowLine(ui, columns, Math.floor(Math.max(0, now) / 2) % 8, 1)}
-          {SnowLine(ui, columns, Math.floor(Math.max(0, now) / 2) % 8, 2)}
+          {snowGrid(Math.max(16, Math.min(220, Math.floor(columns || 40))), 4, frame)
+            .slice(1)
+            .map((line, i) => SnowRowText(ui, line, `deck-snow-${i}`))}
         </Box>
       )}
     </Box>
   )
 }
 
-export function Band({ Box, Text }: Ui, runs: Run[], plan?: PlanProgress, christmas = false, now = 0) {
+export function Band({ Box, Text }: Ui, runs: Run[], plan?: PlanProgress, christmas = false, frame = 0, columns = 72) {
   const newest = runs.find(run => run.state === 'running' && run.activity !== '')
   const finished = runs.filter(isFinished).length
-  const sparkle = Math.floor(Math.max(0, now) / 2) % 2 === 0 ? '❄' : '✦'
+  const sparkle = Math.floor(Math.max(0, frame)) % 2 === 0 ? '❄' : '✦'
+  const w = Math.max(28, Math.min(220, Math.floor((columns || 80) - 8)))
+  const snowRows = christmas ? snowGrid(w, 4, frame) : []
 
   return (
     <Box flexDirection="column">
+      {christmas && FestiveBanner({ Box, Text }, frame, w, 'compact', 0, 0, 4)}
+      {christmas && snowRows.slice(1).map((line, i) => SnowRowText({ Box, Text }, line, `band-snow-${i}`))}
       <Box>
         {christmas && (
           <Text>

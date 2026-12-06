@@ -42,6 +42,7 @@ declare module 'claude-code' {
       // refresh that read them: a new `now` redraws the live elapsed times.
       runs: Shaped<Run[]>
       now: number
+      frame: number
       // When this session began (epoch seconds); older runs are not shown.
       since: number
       // True while the pane is drawn, so the band above the prompt stays quiet.

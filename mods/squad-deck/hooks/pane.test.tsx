@@ -538,3 +538,27 @@ test('/deck theme christmas toggles festive banner and status line', async ($, o
   expect((await deckRun($, 'theme off')).text).toBe('Squad deck theme: off.')
   expect(calls.status.at(-1)).toBe('squad 1▶ 1✓ 1✗')
 })
+
+test('christmas theme applies immediately on an idle manager with falling snow and live animation', async ($, on) => {
+  const calls = await boot($, on, {}, false, { ...SQUAD_ENV, SQUAD_THEME: 'christmas' })
+  expect(calls.status.at(-1)).toBe('🎄 squad ready ❄')
+  const ui = await $.ui.mount({
+    plugin: 'squad-deck',
+    component: 'AbovePrompt',
+    surface: 'terminal',
+    viewport: { columns: 70, rows: 24 },
+    props: { hasSurvey: false },
+  })
+  const frame0 = JSON.stringify(await ui.drawn())
+  expect(frame0).toContain('🎄')
+  expect(frame0).toContain('🦌')
+  expect(frame0).toContain('🎅')
+  expect(frame0).toContain('❄')
+  // Advancing 350ms advances the animation frame smoothly (sleigh glides & snow falls).
+  await calls.clock.advance(350)
+  const frame1 = JSON.stringify(await ui.drawn())
+  expect(frame1).not.toBe(frame0)
+  await ui.unmount()
+  expect((await deckRun($, 'theme off')).text).toBe('Squad deck theme: off.')
+  expect(calls.status.at(-1)).toBeUndefined()
+})
