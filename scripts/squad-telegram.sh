@@ -122,19 +122,26 @@ send_msg() {
         {inline_keyboard: [
           [{text: "✓ Yes (y)", callback_data: ("act:yes:" + $alabel)},
            {text: "✗ No (n)", callback_data: ("act:no:" + $alabel)}],
-          [{text: "📄 Đọc thêm", callback_data: ("act:read:" + $alabel)},
+          [{text: "📝 Tóm tắt", callback_data: ("act:summary:" + $alabel)},
            {text: "⏹ Dừng (Esc)", callback_data: ("act:esc:" + $alabel)}]
         ]}
       elif $akind == "reply" then
         {inline_keyboard: [
           [{text: "▶ Tiếp tục", callback_data: ("act:continue:" + $alabel)},
-           {text: "📄 Đọc thêm", callback_data: ("act:read:" + $alabel)}],
+           {text: "📝 Tóm tắt", callback_data: ("act:summary:" + $alabel)}],
+          [{text: "⏹ Dừng (Esc)", callback_data: ("act:esc:" + $alabel)},
+           {text: "📋 /list", callback_data: "act:list"}]
+        ]}
+      elif $akind == "summary" then
+        {inline_keyboard: [
+          [{text: "▶ Tiếp tục", callback_data: ("act:continue:" + $alabel)},
+           {text: "📄 Xem thêm (/read)", callback_data: ("act:read:" + $alabel)}],
           [{text: "⏹ Dừng (Esc)", callback_data: ("act:esc:" + $alabel)},
            {text: "📋 /list", callback_data: "act:list"}]
         ]}
       elif $akind == "opened" then
         {inline_keyboard: [
-          [{text: "📄 Đọc màn hình", callback_data: ("act:read:" + $alabel)},
+          [{text: "📝 Tóm tắt", callback_data: ("act:summary:" + $alabel)},
            {text: "📋 /list", callback_data: "act:list"}],
           [{text: "⏹ Dừng (Esc)", callback_data: ("act:esc:" + $alabel)},
            {text: "🗑 Đóng tab", callback_data: ("act:askclose:" + $alabel)}]
@@ -146,12 +153,12 @@ send_msg() {
         ]}
       elif $akind == "worker" then
         {inline_keyboard: [
-          [{text: "📄 Đọc màn hình", callback_data: ("act:read:" + $alabel)},
+          [{text: "📝 Tóm tắt", callback_data: ("act:summary:" + $alabel)},
            {text: "📋 /list", callback_data: "act:list"}]
         ]}
       else null end;
     def fmt_body:
-      if ($akind == "reply" or $akind == "waiting" or $akind == "worker") then
+      if ($akind == "reply" or $akind == "waiting" or $akind == "worker" or $akind == "summary") then
         gsub("(?m)^(?<b>[•-] )(?<h>[^:\n]{2,48}:)"; "\(.b)<b>\(.h)</b>")
       else . end;
     ((if $label == "" then "" else "<b>" + ($label | esc) + "</b>\n" end)
@@ -204,30 +211,89 @@ alias_set() {
 }
 
 herdr_context_hint() {
-  local pane_id="$1" agent="$2" title="$3" workspace="$4" raw prompt base
-  if [[ -n "$title" && "$title" != "$agent"* ]]; then
-    printf '%s' "$title" | squad_jq -Rr 'if length > 56 then .[0:55] + "…" else . end' 2>/dev/null || printf '%s' "$title"
-    return 0
-  fi
+  local pane_id="$1" agent="$2" title="$3" workspace="$4" raw clean prompt summary base
   if [[ -n "$pane_id" ]] && command -v herdr >/dev/null 2>&1; then
-    raw="$(run_limited 1 herdr pane read "$pane_id" --source recent-unwrapped --lines 160 --format text || true)"
+    raw="$(run_limited 1 herdr pane read "$pane_id" --source recent-unwrapped --lines 240 --format text || true)"
     if [[ -n "$raw" ]]; then
-      prompt="$(tg_sanitize "$raw" 16000 | awk '
-        /^[[:space:]]*[❯>][[:space:]]+[^[:space:]]/ {
+      # Normalize NBSP (U+00A0, used by Claude Code after ❯) to plain space before matching.
+      clean="$(tg_sanitize "$raw" 24000 | sed $'s/\xc2\xa0/ /g')"
+      prompt="$(printf '%s\n' "$clean" | awk '
+        /^[[:space:]]*(❯|>)[[:space:]]+[^[:space:]]/ {
           s = $0
-          sub(/^[[:space:]]*[❯>][[:space:]]+/, "", s)
+          sub(/^[[:space:]]*(❯|>)[[:space:]]+/, "", s)
           sub(/^\[telegram\][[:space:]]*/, "", s)
+          gsub(/\[Image #[0-9]+\][[:space:]]*/, "", s)
           gsub(/[[:space:]]+/, " ", s)
           sub(/[[:space:]]+$/, "", s)
-          if (length(s) > 0 && s !~ /^\/(list|read|screen|key|help|name|rename)$/) last = s
+          if (length(s) > 0 && s !~ /^\/[A-Za-z0-9._-]+$/) last = s
         }
         END { print last }' | tr -d '\000-\037\177' |
-        squad_jq -Rr 'if length > 56 then .[0:55] + "…" else . end' 2>/dev/null || true)"
+        squad_jq -Rr 'if length > 64 then (.[0:63] | sub(" [^ ]*$"; "")) + "…" else . end' 2>/dev/null || true)"
       if [[ -n "$prompt" ]]; then
         printf '> %s' "$prompt"
         return 0
       fi
+      # When a Claude session compacts or runs a long autonomous chain, no recent prompt
+      # remains in scrollback while terminal_title stays stuck on the first topic of the
+      # session. Extract the latest active status/reply line from the pane instead.
+      if [[ "$agent" == claude || -z "$title" || "$title" == "$agent"* ]]; then
+        summary="$(printf '%s\n' "$clean" | awk '
+          function is_rule(s) { return (s ~ /^[[:space:]]*(─|━|═|-){6,}[[:space:]]*$/) }
+          function is_noise(s) {
+            return (s ~ /^[[:space:]]*$/ || is_rule(s) ||
+                    s ~ /^[[:space:]]*(❯|>)[[:space:]]*$/ ||
+                    s ~ /^[[:space:]]*(✻|✳|⎿|⏵|⚠|✔|\[Opus |\[Sonnet |\[Haiku |Context |Usage |squad:|esc to |Type your message|Press .* to |ctrl\+|shift\+tab)/ ||
+                    s ~ /^[[:space:]]*● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\]/ ||
+                    s ~ /^[[:space:]]*⏺ Background command/ ||
+                    s ~ /^[[:space:]]*[A-Za-z0-9._-]+ · (Bash|Read|Edit|Write|Grep|Glob|Web|Task) /)
+          }
+          { L[NR] = $0 }
+          END {
+            end = NR
+            lo = (NR > 30 ? NR - 30 : 1)
+            for (i = NR; i >= lo; i--) {
+              if (L[i] ~ /^[[:space:]]*(❯|>)[[:space:]]*$/) { end = i - 1; break }
+            }
+            # Prefer the first prose line of the latest reply block (right before ✻ or end),
+            # falling back to the latest non-background ⏺ action heading.
+            prose = ""; heading = ""
+            for (i = end; i >= 1 && i >= end - 80; i--) {
+              s = L[i]
+              if (is_noise(s)) {
+                if (prose != "") break
+                continue
+              }
+              if (s ~ /^[[:space:]]*⏺[[:space:]]+/) {
+                if (prose != "") break
+                if (heading == "") {
+                  h = s
+                  sub(/^[[:space:]]*⏺[[:space:]]+/, "", h)
+                  gsub(/[[:space:]]+/, " ", h); sub(/[[:space:]]+$/, "", h)
+                  if (length(h) >= 4) heading = h
+                }
+                continue
+              }
+              # Skip deeply indented wrapped continuations / bullet sub-items when a header exists above.
+              t = s
+              gsub(/[[:space:]]+/, " ", t); sub(/^[[:space:]]+/, "", t); sub(/[[:space:]]+$/, "", t)
+              if (t ~ /^(\$|http|\/Users\/|\/private\/|\/tmp\/)/) continue
+              if (length(t) >= 4) prose = t
+            }
+            out = (prose != "" ? prose : heading)
+            sub(/:$/, "", out)
+            print out
+          }' | tr -d '\000-\037\177' |
+          squad_jq -Rr 'if length > 64 then (.[0:63] | sub(" [^ ]*$"; "")) + "…" else . end' 2>/dev/null || true)"
+        if [[ -n "$summary" ]]; then
+          printf '%s' "$summary"
+          return 0
+        fi
+      fi
     fi
+  fi
+  if [[ -n "$title" && "$title" != "$agent"* ]]; then
+    printf '%s' "$title" | squad_jq -Rr 'if length > 64 then (.[0:63] | sub(" [^ ]*$"; "")) + "…" else . end' 2>/dev/null || printf '%s' "$title"
+    return 0
   fi
   base="${workspace##*/}"
   [[ -z "$base" ]] || printf '(%s)' "$base"
@@ -497,21 +563,25 @@ watch_herdr_pane() {
     >"$dir/$safe.watch" 2>/dev/null
 }
 
-# Extract the clean assistant reply from a herdr pane (stripping TUI input box,
-# background task widgets, tool trace lines, and redundant indent) for Telegram.
+# Extract the clean assistant reply from a pane (stripping TUI input box,
+# background task widgets, Claude/agy tool trace lines, and redundant indent).
+# Optional args: MAX_LINES (0 = unlimited), MAX_CHARS (default 2200).
 extract_herdr_summary() {
-  local clean after
-  clean="$(tg_sanitize "${1:-}" 16000)"
+  local clean after max_lines="${2:-0}" max_chars="${3:-2200}"
+  clean="$(tg_sanitize "${1:-}" 16000 | sed $'s/\xc2\xa0/ /g')"
   after="$(printf '%s\n' "$clean" | awk '
-    function is_rule(s) { return (s ~ /^[[:space:]]*[─━═-]{8,}[[:space:]]*$/) }
+    function is_rule(s) { return (s ~ /^[[:space:]]*(─|━|═|-){6,}[[:space:]]*$/) }
     function is_chrome(s) {
-      return (s ~ /^[[:space:]]*(esc to cancel|Type your message|Press .* to |⚠ squad-deck:|squad [0-9]+ running|\[Opus |\[Sonnet |\[Haiku |ctrl\+|shift\+tab)/ ||
+      return (s ~ /^[[:space:]]*(esc to cancel|Type your message|Press .* to |⚠ squad-deck:|squad [0-9]+ running|squad:|Context |Usage |\[Opus |\[Sonnet |\[Haiku |ctrl\+|shift\+tab|✔ Update installed)/ ||
+              s ~ /^[[:space:]]*(✻|✳|⏵)/ ||
               s ~ /^[[:space:]]*● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\]/ ||
-              s ~ /^[[:space:]]*[❯>][[:space:]]*$/)
+              s ~ /^[[:space:]]*[A-Za-z0-9._-]+ · (Bash|Read|Edit|Write|Grep|Glob|Web|Task) / ||
+              s ~ /^[[:space:]]*(❯|>)[[:space:]]*$/)
     }
     function is_tool(s) {
       return (s ~ /^[[:space:]]*○ (Thought|Ran|Running|Read|Edited|Wrote|Checked|Listed|Searched|Updated|Called|Scheduled|Waiting)/ ||
               s ~ /^[[:space:]]*● (Bash|Read|Edit|Write|Grep|Glob|Web|Task|\[[0-9]{2}:[0-9]{2}:[0-9]{2}\])/ ||
+              s ~ /^[[:space:]]*⏺ / ||
               s ~ /^[[:space:]]*(⎿|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣻⣾⣽⣷⣯⣟⡿]|[0-9]+\/[0-9]+ steps)/ ||
               s ~ /^[[:space:]]*[○●✓] [A-Z][a-z]+ .*\(ctrl\+o/)
     }
@@ -519,9 +589,9 @@ extract_herdr_summary() {
     END {
       # 1. Cut off bottom TUI input box + background task widget + status footer.
       end = NR
-      scan_lo = (NR > 24 ? NR - 24 : 1)
+      scan_lo = (NR > 30 ? NR - 30 : 1)
       for (i = NR; i >= scan_lo; i--) {
-        if (L[i] ~ /^[[:space:]]*[❯>][[:space:]]*$/) {
+        if (L[i] ~ /^[[:space:]]*(❯|>)[[:space:]]*$/) {
           end = i - 1
           if (end >= 1 && is_rule(L[end])) end--
           break
@@ -532,13 +602,13 @@ extract_herdr_summary() {
       # 2. Locate the start of the latest turn (after the last user prompt line).
       last_prompt = 0
       for (i = 1; i <= end; i++) {
-        if (index(L[i], "[telegram]") > 0 || L[i] ~ /^[[:space:]]*[❯>] [^[:space:]]/) {
+        if (index(L[i], "[telegram]") > 0 || L[i] ~ /^[[:space:]]*(❯|>) [^[:space:]]/) {
           last_prompt = i
         }
       }
       start = (last_prompt > 0 ? last_prompt + 1 : (end > 45 ? end - 44 : 1))
       # If the user prompt wrapped onto subsequent indented lines right before a blank/tool line, skip them.
-      if (last_prompt > 0 && L[last_prompt] ~ /^[[:space:]]*[❯>] /) {
+      if (last_prompt > 0 && L[last_prompt] ~ /^[[:space:]]*(❯|>) /) {
         while (start <= end && L[start] ~ /^  [^•○●-]/ && L[start] !~ /^[[:space:]]*$/) start++
       }
 
@@ -548,7 +618,6 @@ extract_herdr_summary() {
         if (is_tool(L[i])) last_tool = i
       }
       if (last_tool >= start && last_tool < end) {
-        # Only advance past tool lines if there is actual prose remaining after them.
         has_prose = 0
         for (i = last_tool + 1; i <= end; i++) {
           if (L[i] !~ /^[[:space:]]*$/ && !is_rule(L[i]) && !is_chrome(L[i]) && !is_tool(L[i])) {
@@ -561,24 +630,35 @@ extract_herdr_summary() {
       # 4. Emit cleaned paragraphs & bullets with normalized indent and max 1 blank line.
       blank = 1
       skip_bg = 0
+      in_tool_out = 0
+      out_n = 0
       for (i = start; i <= end; i++) {
         s = L[i]
         if (s ~ /^[[:space:]]*● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\]/) { skip_bg = 1; continue }
         if (skip_bg && s ~ /running[[:space:]]*$/) { skip_bg = 0; continue }
         skip_bg = 0
+        if (s ~ /^[[:space:]]*⎿/) { in_tool_out = 1; continue }
+        if (in_tool_out && s ~ /^     /) { continue }
+        in_tool_out = 0
         if (is_rule(s) || is_chrome(s) || is_tool(s)) continue
         sub(/^  /, "", s)
         sub(/[[:space:]]+$/, "", s)
         if (s == "") {
-          if (!blank) { print ""; blank = 1 }
+          if (!blank) { out[++out_n] = ""; blank = 1 }
           continue
         }
-        print s
+        out[++out_n] = s
         blank = 0
       }
-    }')"
-  [[ -n "$after" ]] || after="(chưa lấy được nội dung mới - bấm 📄 Đọc thêm)"
-  tg_sanitize "$after" 2200
+      while (out_n > 0 && out[out_n] == "") out_n--
+      if (max_l > 0 && out_n > max_l) {
+        for (i = out_n - max_l + 1; i <= out_n; i++) print out[i]
+      } else {
+        for (i = 1; i <= out_n; i++) print out[i]
+      }
+    }' max_l="$max_lines")"
+  [[ -n "$after" ]] || after="(chưa có nội dung mới - gõ /read để xem màn hình đầy đủ)"
+  tg_sanitize "$after" "$max_chars"
 }
 
 check_herdr_watches() {
@@ -665,6 +745,40 @@ clean_screen_for_telegram() {
       start = (n > max_l ? n - max_l + 1 : 1)
       for (i = start; i <= n; i++) print out[i]
     }' max_l="$max_lines" | squad_jq -Rrs 'if length > 3500 then "…" + .[length - 3499:] else . end' 2>/dev/null
+}
+
+# summarize_pane MANAGER_JSON: send a concise summary of the latest result on screen.
+summarize_pane() {
+  local entry="$1" label kind id socket pid source raw summary
+  label="$(jf "$entry" .label)"
+  kind="$(jf "$entry" .pane.kind)"
+  id="$(jf "$entry" .pane.id)"
+  socket="$(jf "$entry" .pane.socket)"
+  pid="$(jf "$entry" .pid)"
+  source="$(jf "$entry" '.source // ""')"
+  if [[ "$kind" == none ]]; then
+    reply "$label is not reachable."
+    return 1
+  fi
+  if [[ "$source" != herdr-auto ]]; then
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || { reply "$label is no longer running."; return 1; }
+  fi
+  case "$kind" in
+    herdr)
+      if [[ ! "$id" =~ ^[A-Za-z0-9._:-]+$ || "$id" == -* ]]; then reply "$label has an invalid pane."; return 1; fi
+      raw="$(run_limited 3 herdr pane read "$id" --source recent-unwrapped --lines 140 --format text || true)"
+      ;;
+    tmux)
+      if [[ ! "$id" =~ ^%[0-9]+$ ]]; then reply "$label has an invalid pane."; return 1; fi
+      local tmux_args=()
+      [[ -z "$socket" ]] || tmux_args=(-S "$socket")
+      raw="$(run_limited 3 tmux ${tmux_args[@]+"${tmux_args[@]}"} capture-pane -p -t "$id" -S -140 || true)"
+      ;;
+    *) reply "$label has an unknown pane kind."; return 1 ;;
+  esac
+  summary="$(extract_herdr_summary "$raw" 14 1000)"
+  send_msg "$label · 📝 Tóm tắt" "" "$summary" "$label" "summary:$label" || log "send-failed summary"
+  log "summary kind=$kind label=$label"
 }
 
 # read_pane MANAGER_JSON [LINES]: capture recent screen text from herdr or tmux.
@@ -1072,7 +1186,8 @@ cmd_help() {
 /new [agent] [project|-] [name]: open a new tab (default: squad-devkit; agents: squad, agy, claude, claude-yolo, codex, opencode, grok)
 /close <n|name>: close a tab/pane (asks confirmation first; add -f to skip)
 /name <n|name> <new-name>: give a pane an easy short name (or '-' to clear)
-/read [n|name]: read recent screen output of a pane (default: current)
+/summary [n|name]: concise summary of the latest result on screen (default: current)
+/read [n|name]: full recent screen output of a pane (default: current)
 /key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>: send a control key
 text: goes to the current target
 reply to a bot message: goes to that message's target
@@ -1154,6 +1269,19 @@ handle_text() {
             [[ "$fkind" == herdr && -n "$fid" ]] && herdr pane rename "$fid" "$new_name" >/dev/null 2>&1 || true
             reply "✓ Renamed $old_label → $new_name (call with: /to $new_name <text>)" "$new_name"
           fi
+        fi
+        ;;
+      /summary | /sum)
+        target="${rest%% *}"
+        if [[ -z "$target" ]]; then
+          if resolve_current; then
+            summarize_pane "$found" || true
+          else
+            reply "No manager selected. Send /list, then /summary <n>."
+          fi
+        elif resolve_target "$target"; then
+          printf '%s\n' "$(entry_key "$found")" >"$state_dir/current"
+          summarize_pane "$found" || true
         fi
         ;;
       /read | /screen)
@@ -1243,6 +1371,12 @@ handle_callback() {
       [[ -n "$label" ]] && resolve_target "$label" exact && {
         printf '%s\n' "$(entry_key "$found")" >"$state_dir/current"
         read_pane "$found" || true
+      }
+      ;;
+    summary)
+      [[ -n "$label" ]] && resolve_target "$label" exact && {
+        printf '%s\n' "$(entry_key "$found")" >"$state_dir/current"
+        summarize_pane "$found" || true
       }
       ;;
     esc)
