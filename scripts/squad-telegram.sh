@@ -374,22 +374,25 @@ cmd_list() {
 found=""
 resolve_target() {
   local target="$1" mode="${2:-}" key entry matches=0 exact=0 label orig pane_id hit="" exact_hit=""
-  local t_low l_low o_low p_low
+  local t_low l_low o_low p_low t_norm l_norm
   found=""
   load_managers
   if [[ "$mode" != exact && "$target" =~ ^[0-9]+$ ]]; then
     key="$(sed -n "${target}p" "$state_dir/lastlist" 2>/dev/null | cut -f1)"
     if [[ -z "$key" ]]; then
+      [[ "$mode" == shortcut ]] && return 2
       reply "Unknown number. Send /list first."
       return 1
     fi
     for entry in ${managers[@]+"${managers[@]}"}; do
       [[ "$(entry_key "$entry")" == "$key" ]] && { found="$entry"; return 0; }
     done
+    [[ "$mode" == shortcut ]] && return 2
     reply "That manager is gone. Send /list."
     return 1
   fi
   t_low="$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')"
+  t_norm="${t_low//_/-}"
   for entry in ${managers[@]+"${managers[@]}"}; do
     label="$(jf "$entry" .label)"
     orig="$(jf "$entry" '.orig_label // ""')"
@@ -402,12 +405,13 @@ resolve_target() {
     fi
     if [[ "$mode" != exact ]]; then
       l_low="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')"
+      l_norm="${l_low//_/-}"
       o_low="$(printf '%s' "$orig" | tr '[:upper:]' '[:lower:]')"
       p_low="$(printf '%s' "$pane_id" | tr '[:upper:]' '[:lower:]')"
-      if [[ "$l_low" == "$t_low" ]] || [[ -n "$o_low" && "$o_low" == "$t_low" ]] || [[ -n "$p_low" && "$p_low" == "$t_low" ]]; then
+      if [[ "$l_low" == "$t_low" || "$l_norm" == "$t_norm" ]] || [[ -n "$o_low" && "$o_low" == "$t_low" ]] || [[ -n "$p_low" && "$p_low" == "$t_low" ]]; then
         exact=$((exact + 1))
         exact_hit="$entry"
-      elif [[ "$l_low" == "$t_low"* ]] || [[ -n "$o_low" && "$o_low" == "$t_low"* ]]; then
+      elif [[ "$l_low" == "$t_low"* || "$l_norm" == "$t_norm"* ]] || [[ -n "$o_low" && "$o_low" == "$t_low"* ]]; then
         matches=$((matches + 1))
         hit="$entry"
       fi
@@ -424,6 +428,7 @@ resolve_target() {
   elif ((matches == 1)); then
     found="$hit"
   else
+    [[ "$mode" == shortcut ]] && return 2
     reply "No manager matches. Send /list."
     return 1
   fi
@@ -1062,9 +1067,10 @@ execute_close_entry() {
 
 cmd_help() {
   reply "/list: show managers and live herdr agents (with tab names & context)
+/<n|name> [text]: switch to a tab/number (or send text directly without /to)
+/to <n|name> <text>: send text to a target by number or name
 /new [agent] [project|-] [name]: open a new tab (default: squad-devkit; agents: squad, agy, claude, claude-yolo, codex, opencode, grok)
 /close <n|name>: close a tab/pane (asks confirmation first; add -f to skip)
-/to <n|name> <text>: send text to a target by number or name
 /name <n|name> <new-name>: give a pane an easy short name (or '-' to clear)
 /read [n|name]: read recent screen output of a pane (default: current)
 /key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>: send a control key
@@ -1181,7 +1187,23 @@ handle_text() {
           send_control_key "$found" "$text" || true
         fi
         ;;
-      *) reply "Unknown command. Send /help." ;;
+      *)
+        target="${cmd#/}"
+        local sc_rc=0 sc_label
+        resolve_target "$target" shortcut || sc_rc=$?
+        if ((sc_rc == 0)); then
+          sc_label="$(jf "$found" .label)"
+          printf '%s\n' "$(entry_key "$found")" >"$state_dir/current"
+          text="${rest#"${rest%%[![:space:]]*}"}"
+          if [[ -n "$text" ]]; then
+            deliver "$found" "$text" || true
+          else
+            reply "✓ Đã chuyển sang $sc_label - bạn có thể nhắn thẳng luôn." "$sc_label"
+          fi
+        elif ((sc_rc == 2)); then
+          reply "Unknown command. Send /help."
+        fi
+        ;;
     esac
     return
   fi

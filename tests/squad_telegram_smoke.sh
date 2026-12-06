@@ -601,22 +601,34 @@ SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 list="$(sent_texts)"
 [[ "$list" == *"Demo-Tab [agy · idle] &gt; build chat app"* ]] || { echo "$list" >&2; fail; }
 
-# Case-insensitive prefix /to and bare pane ID /to both deliver to w1:p99.
+# Case-insensitive prefix /to, bare pane ID /to, and direct /<name|n> shortcut (with and without message).
 reset_fake
 fixture "$(upd 306 42 private "/to demo hello prefix")" \
-  "$(upd 307 42 private "/to w1:p99 hello id")"
+  "$(upd 307 42 private "/to w1:p99 hello id")" \
+  "$(upd 308 42 private "/demo hello shortcut")" \
+  "$(upd 309 42 private "/demo_tab hello underscore")" \
+  "$(upd 310 42 private "/2 hello number")" \
+  "$(upd 311 42 private "/demo")" \
+  "$(upd 312 42 private "follow up after switch")" \
+  "$(upd 313 42 private "/nonexistenttab")"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] hello prefix>' "$inject" || { cat "$inject" >&2; fail; }
 grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] hello id>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] hello shortcut>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] hello underscore>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] hello number>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] follow up after switch>' "$inject" || { cat "$inject" >&2; fail; }
+out="$(sent_texts)"
+[[ "$out" == *"Đã chuyển sang Demo-Tab"* && "$out" == *"Unknown command"* ]] || { echo "$out" >&2; fail; }
 
 # /name rejects pure digits, sets persistent alias + herdr pane rename, and '-' clears it.
 reset_fake
-fixture "$(upd 308 42 private "/name demo 123")" \
-  "$(upd 309 42 private "/name demo mybot")" \
-  "$(upd 310 42 private "/list")" \
-  "$(upd 311 42 private "/to MYBOT ping")" \
-  "$(upd 312 42 private "/name mybot -")" \
-  "$(upd 313 42 private "/list")"
+fixture "$(upd 314 42 private "/name demo 123")" \
+  "$(upd 315 42 private "/name demo mybot")" \
+  "$(upd 316 42 private "/list")" \
+  "$(upd 317 42 private "/to MYBOT ping")" \
+  "$(upd 318 42 private "/name mybot -")" \
+  "$(upd 319 42 private "/list")"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 out="$(sent_texts)"
 [[ "$out" == *"not all digits"* ]] || { echo "$out" >&2; fail; }
@@ -700,8 +712,8 @@ reset_fake
 fixture "$(upd 325 42 private "/close demo")"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 ! grep -qF 'herdr <pane> <close>' "$inject" || { cat "$inject" >&2; fail; }
-jq -e 'select(.method == "sendMessage") | .body.reply_markup.inline_keyboard[0][0].callback_data == "act:closeyes:herdr:w1:p99"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
-jq -e 'select(.method == "sendMessage") | .body.reply_markup.inline_keyboard[0][1].callback_data == "act:closeno:herdr:w1:p99"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[0][0].callback_data == "act:closeyes:herdr:w1:p99")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[0][1].callback_data == "act:closeno:herdr:w1:p99")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
 
 reset_fake
 cb_no='{"update_id":326,"callback_query":{"id":"cb-no","from":{"id":42,"is_bot":false},"message":{"message_id":901,"chat":{"id":42,"type":"private"}},"data":"act:closeno:herdr:w1:p99"}}'

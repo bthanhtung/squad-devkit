@@ -121,7 +121,8 @@ Control every running squad-devkit manager (in `tmux` or `herdr`) and any live a
 - `/list` — list all running managers and live `herdr` agents with their tab/pane names, numbers (`1`, `2`, …), and latest context (`title` or recent prompt).
 - `/new [agent] [project|-] [name]` — open a new `herdr` tab with an allowlisted agent (`squad`/`squad-devkit` default, `agy` with `--dangerously-skip-permissions`, `agy-safe`, `claude`, `claude-yolo`, `codex`, `opencode`, `grok`), auto-resolving project repos and respecting `telegram-exclude`.
 - `/close <n|name>` — close a tab/pane with an inline confirmation button (pass `-f` to skip confirmation).
-- `/to <n|name> <text>` — send text to a target by number, name/prefix (case-insensitive), or pane ID and make it current.
+- `/<n|name> [text]` — shortcut for `/to`: switch to a tab/number (e.g. `/8` or `/myapp`) or send text directly (e.g. `/myapp check logs`, `/web_app status`).
+- `/to <n|name> <text>` — explicit send (useful if a tab shares a built-in command name).
 - `/name <n|name> <new-name>` (or `/rename`) — give any pane an easy short name (syncs with `herdr pane rename`; pass `-` to clear).
 - Plain text (or replying to any bot message) — sends directly to the current/replied target; bare `y`/`n`/`1`–`9` answers permission prompts directly.
 - `/read [n|name]` — capture the latest 35 lines from a pane's screen.
