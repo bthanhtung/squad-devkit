@@ -1259,6 +1259,46 @@ prepare_project() {
 # squad-worker splits worker monitor panes next to this Ghostty terminal.
 ghostty_focused_terminal='tell application "Ghostty" to get id of focused terminal of selected tab of front window'
 
+is_christmas_theme() {
+  local mode="${SQUAD_THEME:-auto}"
+  case "$mode" in
+    christmas|CHRISTMAS|xmas|XMAS|on|ON|1) return 0 ;;
+    off|OFF|none|NONE|0) return 1 ;;
+    auto|AUTO|"")
+      local m="${SQUAD_THEME_MONTH:-$(date +%m)}"
+      [[ "$m" == 12 || "$m" == 12* ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+print_christmas_banner() {
+  [[ -t 1 && "${TERM:-}" != dumb ]] || return 0
+  is_christmas_theme || return 0
+  local project_name="${project_directory##*/}" use_ascii=0 c_grn="" c_red="" c_ylw="" c_dim="" c_rst=""
+  [[ -n "$project_name" ]] || project_name="$project_directory"
+  if [[ "${SQUAD_ASCII:-0}" == 1 ]]; then
+    use_ascii=1
+  else
+    local loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+    case "$loc" in *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) ;; *) use_ascii=1 ;; esac
+  fi
+  if [[ -z "${NO_COLOR:-}" ]]; then
+    c_grn=$'\033[32m' c_red=$'\033[31m' c_ylw=$'\033[33m' c_dim=$'\033[2m' c_rst=$'\033[0m'
+  fi
+  if (( use_ascii == 1 )); then
+    printf '%s  *  +  .  =^>  .  +  *%s\n' "$c_dim" "$c_rst"
+    printf '%s*%s squad-devkit - Merry Christmas - %s (%s manager) %s*%s\n' \
+      "$c_grn" "$c_rst" "$project_name" "$manager_title" "$c_red" "$c_rst"
+  else
+    printf '%s  ❄  ✦  ·  🦌🦌🛷🎅  ·  ✦  ❄%s\n' "$c_dim" "$c_rst"
+    printf '%s🎄%s squad-devkit · %sMerry Christmas%s · %s (%s manager) %s🎄%s\n' \
+      "$c_grn" "$c_rst" "$c_ylw" "$c_rst" "$project_name" "$manager_title" "$c_grn" "$c_rst"
+  fi
+}
+
+export SQUAD_THEME="${SQUAD_THEME:-auto}"
+
 if [[ "$backend" == here ]]; then
   if [[ -z "${TMUX:-}" ]]; then
     SQUAD_DEVKIT_ORCA_TERMINAL="$(squad_panes_orca_manager "$project_directory")"
@@ -1288,6 +1328,7 @@ if [[ "$backend" == here ]]; then
         "${TERM_PROGRAM:-this terminal}" "$tmux_install" >&2
     fi
     prepare_project
+    print_christmas_banner
     cd "$project_directory"
     eval "exec $manager_command"
   fi
@@ -1295,6 +1336,7 @@ fi
 
 if [[ "$backend" == ghostty ]]; then
   prepare_project
+  print_christmas_banner
   launcher_directory="$(mktemp -d "${TMPDIR:-/tmp}/squad-devkit.XXXXXX")"
   manager_script="$launcher_directory/manager.sh"
   printf '#!/bin/bash\ncd %s || exit 1\nexport PATH=%s\nexport SQUAD_DEVKIT_GHOSTTY_TERMINAL="$(osascript -e %s 2>/dev/null)"\nexec %s\n' \
@@ -1331,10 +1373,11 @@ if tmux has-session -t "$session_name" 2>/dev/null; then
 fi
 
 prepare_project
+print_christmas_banner
 
 manager_pane="$(tmux new-session -d -P -F '#{pane_id}' -s "$session_name" -n squad \
-  "$(printf 'cd %s && exec env %s %s' "$(shell_escape "$project_directory")" \
-    "$(shell_escape "PATH=$PATH")" "$manager_command")")"
+  "$(printf 'cd %s && exec env %s %s %s' "$(shell_escape "$project_directory")" \
+    "$(shell_escape "PATH=$PATH")" "$(shell_escape "SQUAD_THEME=${SQUAD_THEME:-auto}")" "$manager_command")")"
 tmux set-window-option -t "$session_name:0" remain-on-exit on
 tmux select-pane -t "$manager_pane" -T "$manager_title · manager"
 

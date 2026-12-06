@@ -373,6 +373,37 @@ state_parts() {
 # activity is appended as it happens, and only the last line (the status) is
 # rewritten in place. A finished run gets a summary, the merge hint, and the
 # start of the report.
+monitor_christmas_enabled() {
+  local mode="${SQUAD_THEME:-auto}"
+  case "$mode" in
+    christmas|CHRISTMAS|xmas|XMAS|on|ON|1) return 0 ;;
+    off|OFF|none|NONE|0) return 1 ;;
+    auto|AUTO|"")
+      (( once == 0 && interactive == 1 && dumb == 0 )) || return 1
+      local m="${SQUAD_THEME_MONTH:-$(date +%m)}"
+      [[ "$m" == 12 || "$m" == 12* ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+monitor_christmas_line() {
+  local step="${1:-0}"
+  if [[ "${SQUAD_ASCII:-0}" == 1 || "$g_dot" == "|" ]]; then
+    fit_text "* + . =^> Merry Christmas <^= . + *" "$line_width"
+  else
+    local icon="❄"
+    (( step % 2 == 1 )) && icon="✦"
+    if (( line_width >= 54 )); then
+      REPLY="🎄${icon} · 🦌🦌🛷🎅 · Merry Christmas · ${icon}🎄"
+    elif (( line_width >= 26 )); then
+      REPLY="🎄${icon} · 🦌🛷🎅 · ${icon}🎄"
+    else
+      fit_text "* Merry Christmas *" "$line_width"
+    fi
+  fi
+}
+
 watch_run() {
   local file="$1"
   local worker engine profile model role title task log report worktree engine_label
@@ -391,6 +422,10 @@ watch_run() {
   [[ "$engine" != codex && -n "$model" ]] && engine_label="$engine ($model)"
 
   update_width
+  if monitor_christmas_enabled; then
+    monitor_christmas_line 0
+    printf '%s%s%s\n' "$green" "$REPLY" "$reset"
+  fi
   print_line "$bold" "$worker" " $g_dot $engine_label $g_dot role ${role:-dev}"
   print_line "$dim" "Task:" " $title"
   print_line "" "$(squad_worker_model_label "$file")"
@@ -586,6 +621,10 @@ render_indexed() {
 render_all() {
   local directory="$1" frame="" file found=0 rows
   update_width
+  if monitor_christmas_enabled; then
+    monitor_christmas_line "$(date +%s)"
+    frame+="$green$REPLY$reset"$'\n'
+  fi
   table_layout
   table_row WORKER ENGINE ROLE STATE ELAPSED CALLS TOKENS TASK
   frame+="$bold$REPLY$reset"$'\n'

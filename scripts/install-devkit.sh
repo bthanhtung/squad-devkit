@@ -352,7 +352,11 @@ if (( install_deck == 1 )); then
       fi
       if [[ -n "$deck_done" ]]; then
         if deck_key="$(deck_installed_plugin)"; then
-          printf 'Deck: %s, %s already installed\n' "$deck_done" "$deck_key"
+          if "$deck_claude" plugin update "$deck_key" >/dev/null 2>&1; then
+            printf 'Deck: %s, updated %s; run /reload-plugins in a running session\n' "$deck_done" "$deck_key"
+          else
+            printf 'Deck: %s, %s already installed\n' "$deck_done" "$deck_key"
+          fi
         elif "$deck_claude" plugin install squad-deck@squad-devkit --scope user >/dev/null 2>&1; then
           printf 'Deck: %s, installed squad-deck@squad-devkit (user scope); run /reload-plugins in a running session\n' "$deck_done"
         else
