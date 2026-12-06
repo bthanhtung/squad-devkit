@@ -571,11 +571,11 @@ SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] tiếp tục>' "$inject" || { cat "$inject" >&2; fail; }
 jq -e 'select(.method == "answerCallbackQuery") | .body.callback_query_id == "cb-1"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
 
-# Tab-label resolution, agy prompt context hint, case-insensitive /to, and /name (/rename).
+# Tab-label resolution, fresh latest prompt over stale Claude title (including NBSP + skipping /compact), case-insensitive /to, and /name (/rename).
 cat >"$bin/herdr" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == agent && "${2:-}" == list ]]; then
-  printf '{"result":{"agents":[{"pane_id":"w1:p99","tab_id":"w1:t9","agent":"agy","agent_status":"idle","state_change_seq":12,"cwd":"/tmp/ws-herdr","terminal_title_stripped":"agy --dangerously-skip-permissions"}]}}\n'
+  printf '{"result":{"agents":[{"pane_id":"w1:p99","tab_id":"w1:t9","agent":"claude","agent_status":"idle","state_change_seq":12,"cwd":"/tmp/ws-herdr","terminal_title_stripped":"Ancient Stale Title"}]}}\n'
   exit 0
 fi
 if [[ "${1:-}" == tab && "${2:-}" == list ]]; then
@@ -587,7 +587,7 @@ if [[ "${1:-}" == pane && "${2:-}" == list ]]; then
   exit 0
 fi
 if [[ "${1:-}" == pane && "${2:-}" == read ]]; then
-  printf '> [telegram] build chat app\nDone building.\n>\n'
+  printf '❯\xc2\xa0[telegram] build chat app\nDone building.\n❯\xc2\xa0/compact\n>\n'
   exit 0
 fi
 printf 'herdr' >>"$FAKE_DIR/inject.log"
@@ -599,7 +599,7 @@ reset_fake
 fixture "$(upd 305 42 private "/list")"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 list="$(sent_texts)"
-[[ "$list" == *"Demo-Tab [agy · idle] &gt; build chat app"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"Demo-Tab [claude · idle] &gt; build chat app"* && "$list" != *"Ancient Stale Title"* ]] || { echo "$list" >&2; fail; }
 
 # Case-insensitive prefix /to, bare pane ID /to, and direct /<name|n> shortcut (with and without message).
 reset_fake
@@ -633,7 +633,7 @@ SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 out="$(sent_texts)"
 [[ "$out" == *"not all digits"* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"Renamed Demo-Tab → mybot"* ]] || { echo "$out" >&2; fail; }
-[[ "$out" == *"mybot [agy · idle] &gt; build chat app"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"mybot [claude · idle] &gt; build chat app"* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"Cleared custom name for mybot"* ]] || { echo "$out" >&2; fail; }
 grep -qF 'herdr <pane> <rename> <w1:p99> <mybot>' "$inject" || { cat "$inject" >&2; fail; }
 grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] ping>' "$inject" || { cat "$inject" >&2; fail; }
@@ -731,14 +731,45 @@ SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 grep -qF 'herdr <pane> <close> <w1:p99>' "$inject" || { cat "$inject" >&2; fail; }
 
 # Worker outbox notification resolves HERDR_PANE_ID to live tab name + context and adds Read/List buttons.
+# Also verify a compacted/working Claude pane (no user prompt in scrollback) uses live pane prose instead of stale OSC title.
+cat >"$bin/herdr" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == agent && "${2:-}" == list ]]; then
+  printf '{"result":{"agents":[{"pane_id":"w1:p99","tab_id":"w1:t9","agent":"claude","agent_status":"working","state_change_seq":13,"cwd":"/tmp/ws-herdr","terminal_title_stripped":"Ancient Stale Title"}]}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == tab && "${2:-}" == list ]]; then
+  printf '{"result":{"tabs":[{"tab_id":"w1:t9","label":"Demo Tab"}]}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == pane && "${2:-}" == list ]]; then
+  printf '{"result":{"panes":[{"pane_id":"w1:p99","label":""}]}}\n'
+  exit 0
+fi
+if [[ "${1:-}" == pane && "${2:-}" == read ]]; then
+  printf '  ep015 render in progress:\n  - TTS step completed\n✻ Baked for 25s\n⏺ Checking status\n────────────────────────────────────────\n❯\xc2\xa0\n────────────────────────────────────────\n'
+  exit 0
+fi
+EOF
+chmod +x "$bin/herdr"
 reset_fake
-HERDR_PANE_ID=w1:p99 tg_spool_put ".squad-devkit/manager-2" worker $'Worker dev-1 (dev · claude): ❌ Failed (exit 1)\n• Task: Build chat service\n• Project: appchat-demo'
+HERDR_PANE_ID=w1:p99 tg_spool_put ".squad-devkit/manager-2" worker $'Worker dev-1 (dev · claude): ✅ Done (exit 0)\n• Task: Build chat service\n• Project: appchat-demo\n• Summary: All tests passed.'
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 out="$(sent_texts)"
-[[ "$out" == *"<b>Demo-Tab · &gt; build chat app</b>"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"<b>Demo-Tab · ep015 render in progress</b>"* && "$out" != *"Ancient Stale Title"* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"• <b>Task:</b> Build chat service"* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"• <b>Project:</b> appchat-demo"* ]] || { echo "$out" >&2; fail; }
-jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[0][0].callback_data == "act:read:Demo-Tab")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+[[ "$out" == *"• <b>Summary:</b> All tests passed."* ]] || { echo "$out" >&2; fail; }
+jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[0][0].callback_data == "act:summary:Demo-Tab")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+
+# Tapping 📝 Tóm tắt (act:summary:Demo-Tab) returns a crisp summary with a 📄 Xem thêm (/read) button.
+reset_fake
+cb_sum='{"update_id":329,"callback_query":{"id":"cb-sum","from":{"id":42,"is_bot":false},"message":{"message_id":902,"chat":{"id":42,"type":"private"}},"data":"act:summary:Demo-Tab"}}'
+fixture "$cb_sum"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+out="$(sent_texts)"
+[[ "$out" == *"<b>Demo-Tab · 📝 Tóm tắt</b>"* && "$out" == *"ep015 render in progress"* && "$out" != *"Baked for 25s"* ]] || { echo "$out" >&2; fail; }
+jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[0][1].callback_data == "act:read:Demo-Tab")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
 
 # Unpaired: run refuses.
 rm -f "$SQUAD_DEVKIT_TELEGRAM_CONFIG"

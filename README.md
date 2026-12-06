@@ -125,7 +125,8 @@ Control every running squad-devkit manager (in `tmux` or `herdr`) and any live a
 - `/to <n|name> <text>` — explicit send (useful if a tab shares a built-in command name).
 - `/name <n|name> <new-name>` (or `/rename`) — give any pane an easy short name (syncs with `herdr pane rename`; pass `-` to clear).
 - Plain text (or replying to any bot message) — sends directly to the current/replied target; bare `y`/`n`/`1`–`9` answers permission prompts directly.
-- `/read [n|name]` — capture the latest 35 lines from a pane's screen.
+- `/summary [n|name]` (or `/sum`) — concise summary of the latest result on screen (default button **📝 Tóm tắt** on bot messages).
+- `/read [n|name]` — capture the full latest 35 lines from a pane's screen when you want more detail.
 - `/key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>` — send an allowlisted control key.
 - Inline buttons under replies let you tap **Continue**, **Read more**, **Esc**, **Yes/No**, or **/list** without typing.
 - Exclude sensitive workspaces with `SQUAD_DEVKIT_TELEGRAM=0` or `~/.local/state/squad-devkit/telegram-exclude` (disable non-squad `herdr` discovery with `SQUAD_TELEGRAM_HERDR_DISCOVER=0`). See [Telegram remote](./docs/squad-devkit.md#telegram-remote) for security details.

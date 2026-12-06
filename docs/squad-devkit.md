@@ -651,7 +651,8 @@ Phone commands:
 - `/<n|name> [text]` switches to a target by `/list` number, case-insensitive name/prefix (treating `_` and `-` as equivalent, e.g. `/web_app` for `web-app`), or pane ID; if `<text>` is provided, sends it right away without typing `/to`.
 - `/to <n|name> <text>` sends text explicitly to a target (useful if a tab name collides with a built-in command) and makes it the current one.
 - `/name <n|name> <new-name>` (or `/rename`) assigns a short persistent alias (stored in `$state_dir/aliases.tsv` and synced via `herdr pane rename` for `herdr` panes); pass `-` or `clear` to revert to the default tab/pane name.
-- `/read [n|name]` (or `/screen`) captures and sends the last 35 lines of the pane's screen (defaults to the current target).
+- `/summary [n|name]` (or `/sum`, also triggered by the **📝 Tóm tắt** button) sends a concise summary of the latest result on screen (stripping tool traces and TUI chrome), with a **📄 Xem thêm (/read)** button if you want more detail.
+- `/read [n|name]` (or `/screen`) captures and sends the full latest 35 clean lines of the pane's screen (defaults to the current target).
 - `/key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>` sends one allowlisted control key to the pane.
 - **Auto-reply & quick-action buttons:** Claude Code managers push their reply via hook; auto-discovered `herdr` panes are watched after each Telegram message and automatically send a concise summary back to Telegram once their turn finishes (`working` → `idle`/`done`/`blocked`). Every reply includes inline buttons (`▶ Tiếp tục`, `📄 Đọc thêm`, `⏹ Dừng (Esc)`, `📋 /list`, or `✓ Yes (y)` / `✗ No (n)` when waiting for approval).
 - Plain text goes to the current target. Replying to a bot message (including `/read` output) sends your text to the target that message came from.
