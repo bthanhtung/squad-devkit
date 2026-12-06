@@ -1569,11 +1569,28 @@ title_default=0
 if [[ -z "$title" ]]; then
   title_default=1
   title="$(printf '%s\n' "$brief" | awk '
-    /^[[:space:]]*Goal:/ { sub(/^[[:space:]]*Goal:[[:space:]]*/, ""); goal=$0; exit }
-    /^[[:space:]]*(Model selection|Fix round|Continue round|Task:)/ { next }
-    /[^[:space:]]/ && !first { first=$0 }
-    END { print goal ? goal : first }
-  ' | cut -c1-80)"
+    {
+      raw = $0
+      low = tolower(raw)
+    }
+    low ~ /^[[:space:]]*(goal|objective):[[:space:]]*[^[:space:]]/ {
+      s = raw; sub(/^[[:space:]]*[A-Za-z]+:[[:space:]]*/, "", s); goal = s; exit
+    }
+    low ~ /^[[:space:]]*task:[[:space:]]*[^[:space:]]/ {
+      s = raw; sub(/^[[:space:]]*[A-Za-z]+:[[:space:]]*/, "", s)
+      sl = tolower(s)
+      if (!task && sl !~ /^(engine|role|model|tier|files you own|owned files)[[:space:]:]/) task = s
+      next
+    }
+    low ~ /^[[:space:]]*(model selection|fix round|continue round|task:[[:space:]]*$|plan:|files you own|owned files|scope:|verify:|verification:|engine[[:space:]:]|role[[:space:]:]|tier[[:space:]:]|model[[:space:]:]|context:|constraints:|rules:|working directory:|---+$)/ { next }
+    raw ~ /[^[:space:]]/ && !first {
+      s = raw; sub(/^[[:space:]]*#+[[:space:]]*/, "", s)
+      sl = tolower(s)
+      if (sl !~ /^(engine|role|model|tier|files you own|owned files|plan|verify|model selection)[[:space:]:]/) first = s
+    }
+    END { print goal ? goal : (task ? task : first) }
+  ' | tr '\n' ' ' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' |
+    squad_jq -Rr 'if length > 90 then (.[0:89] | sub(" [^ ]*$"; "")) + "…" else . end' 2>/dev/null || true)"
 fi
 
 require_command squad
@@ -1667,7 +1684,7 @@ finish_run() {
   [[ -z "$prompt_file" ]] || rm -f "$prompt_file"
   squad leave "$worker_id" >/dev/null 2>&1 || true
   if [[ -n "$status_file" ]] && (( suppress_notify == 0 )); then
-    local _n_meta="" _n_status _n_body _n_task="" _n_proj=""
+    local _n_meta="" _n_status _n_body _n_task="" _n_proj="" _n_sum="" _n_src=""
     [[ -z "$role" ]] || _n_meta="$role"
     [[ -z "$engine" ]] || _n_meta="${_n_meta:+$_n_meta · }$engine"
     if (( exit_status == 0 )); then
@@ -1675,14 +1692,43 @@ finish_run() {
     else
       _n_status="❌ Failed (exit $exit_status)"
     fi
-    _n_body="$_n_status${verify:+ · Verify: $verify}"
+    _n_body="$_n_status${verify:+ · Verify: $verify}${verdict:+ · Verdict: $verdict}"
     if [[ -n "$title" ]]; then
-      _n_task="$(printf '%s' "$title" | tr '\n' ' ' | cut -c 1-100)"
+      _n_task="$(printf '%s' "$title" | tr '\n' ' ' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' |
+        squad_jq -Rr 'if length > 100 then (.[0:99] | sub(" [^ ]*$"; "")) + "…" else . end' 2>/dev/null || printf '%s' "$title")"
       _n_body+=$'\n'"• Task: $_n_task"
     fi
     if [[ -n "$project_directory" && "$project_directory" != "${SQUAD_DEVKIT_WORKSPACE:-}" ]]; then
       _n_proj="$(basename "$project_directory")"
       [[ -z "$_n_proj" ]] || _n_body+=$'\n'"• Project: $_n_proj"
+    fi
+    if [[ -n "${report:-}" ]]; then
+      _n_src="$report"
+    elif [[ -n "${report_file:-}" && -f "$report_file" ]]; then
+      _n_src="$(cat "$report_file" 2>/dev/null || true)"
+    fi
+    if [[ -n "$_n_src" ]]; then
+      _n_sum="$(printf '%s\n' "$_n_src" | awk '
+        /^```/ { in_code = !in_code; next }
+        in_code { next }
+        /^[[:space:]]*$/ { next }
+        /^[[:space:]]*(Plan:|Note:|---|===)/ { next }
+        /^[[:space:]]*#+[[:space:]]*(Summary|Report|Overview|Result|Kết quả|Tóm tắt)[[:space:]]*$/ { next }
+        {
+          s = $0
+          sub(/^[[:space:]]*#+[[:space:]]*/, "", s)
+          sub(/^[[:space:]]*[-*•][[:space:]]*/, "", s)
+          gsub(/\*\*|`/, "", s)
+          gsub(/[[:space:]]+/, " ", s)
+          sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s)
+          if (length(s) >= 8) {
+            out = (out ? out " " s : s)
+            if (length(out) >= 180) exit
+          }
+        }
+        END { print out }' |
+        squad_jq -Rr 'if length > 180 then (.[0:179] | sub(" [^ ]*$"; "")) + "…" else . end' 2>/dev/null || true)"
+      [[ -z "$_n_sum" ]] || _n_body+=$'\n'"• Summary: $_n_sum"
     fi
     if (( exit_status != 0 )) && [[ -n "$stop_reason" ]]; then
       _n_body+=$'\n'"• Reason: $stop_reason"
