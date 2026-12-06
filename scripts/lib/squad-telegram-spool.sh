@@ -200,3 +200,22 @@ tg_registry_list() {
   done
   return 0
 }
+
+# Auto-start the Telegram daemon in the background when paired and not already
+# running (e.g. after a reboot). Opt out with SQUAD_DEVKIT_TELEGRAM_AUTOSTART=0
+# or SQUAD_DEVKIT_TELEGRAM=0; never starts for excluded workspaces.
+tg_ensure_daemon() {
+  [[ "${SQUAD_DEVKIT_TELEGRAM_AUTOSTART:-1}" != 0 ]] || return 0
+  tg_enabled || return 0
+  local state_dir pid_file pid daemon
+  state_dir="$(tg_state_dir)"
+  pid_file="$state_dir/daemon.pid"
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null &&
+    [[ "$(ps -p "$pid" -o command= 2>/dev/null)" == *"squad-telegram.sh run"* ]]; then
+    return 0
+  fi
+  daemon="${SQUAD_TELEGRAM_DAEMON_SCRIPT:-$_tg_lib_dir/../squad-telegram.sh}"
+  [[ -f "$daemon" ]] || return 0
+  bash "$daemon" start >/dev/null 2>&1 || true
+}

@@ -55,6 +55,7 @@ printf '%s\n' "$$" >"$pid_directory/$manager_id.pid"
 # telegram is set up).
 telegram_label="$(basename "$PWD")/$manager_id"
 tg_registry_write "$telegram_label" "$manager_id" "$PWD" "$$" "$client" || true
+tg_ensure_daemon || true
 leave_squad() {
   squad leave "$manager_id" >/dev/null 2>&1 || true
   tg_registry_remove "$$" || true

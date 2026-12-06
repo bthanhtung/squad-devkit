@@ -641,7 +641,9 @@ Setup, in 5 steps:
 4. Run `squad-devkit telegram start` (`status` shows whether it runs and the
    live managers; `run` keeps it in the foreground).
 5. Start managers inside herdr or tmux. A manager in a plain terminal tab still
-   sends notifications but cannot receive text.
+   sends notifications but cannot receive text. Once paired, launching
+   `squad-devkit` (for example after a reboot) automatically starts the daemon
+   if it is not already running; set `SQUAD_DEVKIT_TELEGRAM_AUTOSTART=0` to opt out.
 
 Phone commands:
 

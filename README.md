@@ -114,7 +114,7 @@ Control every running squad-devkit manager (in `tmux` or `herdr`) and any live a
    squad-devkit telegram start
    squad-devkit telegram status   # stop anytime with: squad-devkit telegram stop
    ```
-5. Start managers inside `herdr` or `tmux` (`squad-devkit --tmux /path/to/repo`), or keep using your existing `herdr` panes — they are discovered automatically.
+5. Start managers inside `herdr` or `tmux` (`squad-devkit --tmux /path/to/repo`), or keep using your existing `herdr` panes — they are discovered automatically. Once paired, opening `squad-devkit` (e.g. after a reboot) also auto-starts the Telegram daemon in the background if it is not running (opt out with `SQUAD_DEVKIT_TELEGRAM_AUTOSTART=0`).
 
 ### Phone commands
 

@@ -318,6 +318,12 @@ while [[ \$# -gt 0 ]]; do
 done
 EOF
 chmod +x "$bin/claude"
+cat >"$temp_directory/fake-daemon.sh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$temp_directory/daemon-starts.log"
+EOF
+chmod +x "$temp_directory/fake-daemon.sh"
+
 run_manager() {
   rm -f "$temp_directory/settings.json"
   (
@@ -325,18 +331,20 @@ run_manager() {
     env -u SQUAD_MANAGER_ID -u SQUAD_DEVKIT_GUARD -u SQUAD_DEVKIT_YOLO \
       PATH="$bin:/usr/bin:/bin:$(dirname "$(command -v jq)")" \
       SQUAD_DEVKIT_FALLBACK_MANAGER=none SQUAD_DEVKIT_STATUSLINE=0 SQUAD_DEVKIT_ROUTER_URL=http://localhost:1 \
+      SQUAD_TELEGRAM_DAEMON_SCRIPT="$temp_directory/fake-daemon.sh" \
       "$repo_root/scripts/lib/squad-devkit-manager.sh" claude instructions hello 2>"$temp_directory/manager.err"
   )
 }
 
-# Telegram off: the same settings as before, no Stop or Notification hooks.
-rm -f "$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+# Telegram off: the same settings as before, no Stop or Notification hooks, no daemon start.
+rm -f "$SQUAD_DEVKIT_TELEGRAM_CONFIG" "$temp_directory/daemon-starts.log"
 run_manager
 [[ "$(jq -c '.hooks | keys' "$temp_directory/settings.json")" == '["PreToolUse"]' ]] || fail
 [[ ! -e "$SQUAD_DEVKIT_TELEGRAM_STATE" ]] || fail
+[[ ! -e "$temp_directory/daemon-starts.log" ]] || fail
 
-# Telegram on: Stop and Notification are added next to PreToolUse, and the
-# registry entry is removed again when the manager exits.
+# Telegram on: Stop and Notification are added next to PreToolUse, daemon auto-starts,
+# and the registry entry is removed again when the manager exits.
 write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42"
 run_manager
 [[ "$(jq -c '.hooks | keys' "$temp_directory/settings.json")" == '["Notification","PreToolUse","Stop"]' ]] || fail
@@ -346,6 +354,12 @@ stop_command="$(jq -r '.hooks.Stop[0].hooks[0].command' "$temp_directory/setting
 [[ "$(jq -r '.hooks.Notification[0].hooks[0].command' "$temp_directory/settings.json")" == *squad-telegram-hook.sh*notification* ]] || fail
 [[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$temp_directory/settings.json")" == *squad-devkit-manager-guard.sh* ]] || fail
 [[ "$(tg_registry_list | wc -l | tr -d ' ')" == 0 ]] || fail
+[[ "$(cat "$temp_directory/daemon-starts.log" 2>/dev/null)" == "start" ]] || fail
 grep -rq "FAKE" "$SQUAD_DEVKIT_TELEGRAM_STATE" 2>/dev/null && fail
+
+# Opting out of auto-start skips starting the daemon while keeping hooks intact.
+rm -f "$temp_directory/daemon-starts.log"
+SQUAD_DEVKIT_TELEGRAM_AUTOSTART=0 run_manager
+[[ ! -e "$temp_directory/daemon-starts.log" ]] || fail
 
 echo "squad_telegram_hook_smoke: ok"
