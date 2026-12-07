@@ -89,6 +89,9 @@ tg_api() {
 send_msg() {
   local header="$1" prefix="$2" text="$3" map_label="${4:-}" actions_spec="${5:-}"
   local actions_kind="" actions_label="" body message_id ok=0
+  # Nothing leaves the laptop unredacted, whichever path queued it.
+  header="$(tg_redact "$header")"
+  text="$(tg_redact "$text")"
   if [[ "$actions_spec" == *:* ]]; then
     actions_kind="${actions_spec%%:*}"
     actions_label="${actions_spec#*:}"
@@ -664,7 +667,10 @@ extract_herdr_summary() {
 check_herdr_watches() {
   local dir="$state_dir/watch" file herdr_json now pane_id label sent_at baseline_seq seen_working
   local info status seq raw summary prefix actions_spec
-  [[ -d "$dir" ]] && compgen -G "$dir/*.watch" >/dev/null || return 0
+  local has_watch=0
+  [[ -d "$dir" ]] || return 0
+  for file in "$dir"/*.watch; do [[ -f "$file" ]] && { has_watch=1; break; }; done
+  [[ "$has_watch" == 1 ]] || return 0
   command -v herdr >/dev/null 2>&1 || return 0
   herdr_json="$(run_limited 2 herdr agent list || true)"
   [[ -n "$herdr_json" ]] || return 0
@@ -698,11 +704,17 @@ check_herdr_watches() {
       fi
       continue
     fi
-    if [[ "$status" == idle || "$status" == done || "$status" == blocked ]] &&
+    if [[ "$status" == idle || "$status" == "done" || "$status" == blocked ]] &&
       ((seen_working == 1 || seq > baseline_seq || now - sent_at >= 6)); then
       rm -f "$file"
-      raw="$(run_limited 3 herdr pane read "$pane_id" --source recent-unwrapped --lines 140 --format text || true)"
-      summary="$(extract_herdr_summary "$raw")"
+      if tg_push_content; then
+        raw="$(run_limited 3 herdr pane read "$pane_id" --source recent-unwrapped --lines 140 --format text || true)"
+        summary="$(extract_herdr_summary "$raw")"
+      elif [[ "$status" == blocked ]]; then
+        summary="$label needs your input."
+      else
+        summary="$label finished."
+      fi
       if [[ "$status" == blocked ]]; then
         send_msg "$label · ⏳ Cần bạn duyệt" "" "$summary" "$label" "waiting:$label" || log "send-failed herdr-reply"
       else
@@ -756,6 +768,10 @@ summarize_pane() {
   socket="$(jf "$entry" .pane.socket)"
   pid="$(jf "$entry" .pid)"
   source="$(jf "$entry" '.source // ""')"
+  if [[ "$source" == herdr-auto ]]; then
+    reply "/summary is only available for panes started by squad-devkit."
+    return 1
+  fi
   if [[ "$kind" == none ]]; then
     reply "$label is not reachable."
     return 1
@@ -792,6 +808,10 @@ read_pane() {
   socket="$(jf "$entry" .pane.socket)"
   pid="$(jf "$entry" .pid)"
   source="$(jf "$entry" '.source // ""')"
+  if [[ "$source" == herdr-auto ]]; then
+    reply "/read is only available for panes started by squad-devkit."
+    return 1
+  fi
   if [[ "$kind" == none ]]; then
     reply "$label is not reachable."
     return 1
@@ -896,15 +916,34 @@ resolve_by_key() {
 
 # Map an allowlisted agent token to "<display_name>\t<launcher_command>".
 # Never interpolates user input into the launcher command.
+# claude_launcher: plain claude, or claude with the Telegram guard hook in
+# --settings so a tool call can never skip the PreToolUse check silently.
+claude_launcher() {
+  local settings="$state_dir/guard-settings.json" guard="$script_dir/lib/squad-telegram-guard.sh" quoted
+  if [[ "$(cfg_get TELEGRAM_GUARD)" == 0 ]]; then
+    printf 'claude'
+    return 0
+  fi
+  if ! (umask 077 && mkdir -p "$state_dir" &&
+    squad_jq -n --arg cmd "$guard" \
+      '{hooks: {PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $cmd, timeout: 10}]}]}}' >"$settings"); then
+    return 1
+  fi
+  printf -v quoted '%q' "$settings"
+  printf 'claude --settings %s' "$quoted"
+}
+
 resolve_new_agent() {
-  local tok
+  local tok launcher
   tok="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   case "$tok" in
     squad | squad-devkit) printf 'squad-devkit\tsquad-devkit' ;;
-    agy) printf 'agy\tagy --dangerously-skip-permissions' ;;
-    agy-safe) printf 'agy\tagy' ;;
-    claude) printf 'claude\tclaude' ;;
-    claude-yolo) printf 'claude\tclaude --dangerously-skip-permissions' ;;
+    agy | agy-safe) printf 'agy\tagy' ;;
+    claude)
+      # 2: known agent, but the guard could not be prepared (never fall open).
+      launcher="$(claude_launcher)" || return 2
+      printf 'claude\t%s' "$launcher"
+      ;;
     codex) printf 'codex\tcodex' ;;
     opencode) printf 'opencode\topencode' ;;
     grok) printf 'grok\tgrok' ;;
@@ -942,7 +981,7 @@ resolve_new_project() {
   if [[ "$ref" == "~" ]]; then
     ref="${SQUAD_DEVKIT_GENERAL_WORKSPACE:-$HOME/.squad-devkit}"
     mkdir -p "$ref" 2>/dev/null || true
-  elif [[ "$ref" == "~/"* ]]; then
+  elif [[ "$ref" == \~/* ]]; then
     ref="$HOME/${ref#\~/}"
   fi
   if [[ -d "$ref" ]]; then
@@ -1041,7 +1080,7 @@ unique_tab_label() {
 }
 
 cmd_new() {
-  local rest="$1" a1="" a2="" a3="" spec agent_name="squad-devkit" launcher="squad-devkit"
+  local rest="$1" a1="" a2="" a3="" spec agent_name="squad-devkit" launcher="squad-devkit" rc=0
   local project_ref="" custom_name="" bin herdr_sock ws_json ws_id create_json pane_id tab_label dir_short
   # Parse up to 3 whitespace-separated args:
   #   /new                              -> squad-devkit in general workspace
@@ -1057,6 +1096,11 @@ cmd_new() {
       project_ref="$a2"
       custom_name="$a3"
     else
+      rc=$?
+      if ((rc == 2)); then
+        reply "Could not prepare the guard settings; not starting claude."
+        return 1
+      fi
       project_ref="$a1"
       custom_name="$a2"
     fi
@@ -1183,7 +1227,7 @@ cmd_help() {
   reply "/list: show managers and live herdr agents (with tab names & context)
 /<n|name> [text]: switch to a tab/number (or send text directly without /to)
 /to <n|name> <text>: send text to a target by number or name
-/new [agent] [project|-] [name]: open a new tab (default: squad-devkit; agents: squad, agy, claude, claude-yolo, codex, opencode, grok)
+/new [agent] [project|-] [name]: open a new tab (default: squad-devkit; agents: squad, claude, agy, codex, opencode, grok)
 /close <n|name>: close a tab/pane (asks confirmation first; add -f to skip)
 /name <n|name> <new-name>: give a pane an easy short name (or '-' to clear)
 /summary [n|name]: concise summary of the latest result on screen (default: current)
@@ -1483,6 +1527,13 @@ flush_outbox() {
       continue
     fi
     pane_id="$(squad_jq -r '.pane_id // ""' "$file" 2>/dev/null || true)"
+    if ! tg_push_content; then
+      # Metadata only: a turn finished, a worker alerted; the text stays on the laptop.
+      case "$kind" in
+        reply) text="Finished a turn. Tap Summary or /read to view." ;;
+        worker) text="$(printf '%s' "$text" | squad_jq -Rrs 'split("\n")[0][0:200]' 2>/dev/null || true)" ;;
+      esac
+    fi
     display_header="$label"
     map_label="$label"
     actions_spec=""
@@ -1503,7 +1554,10 @@ flush_outbox() {
             eagent="$(jf "$entry" '.agent // "agent"')"
             etitle="$(jf "$entry" '.title // ""' | tr -d '\000-\037\177')"
             ews="$(jf "$entry" '.workspace // ""')"
-            ehint="$(herdr_context_hint "$epane" "$eagent" "$etitle" "$ews")"
+            ehint=""
+            if tg_push_content; then
+              ehint="$(herdr_context_hint "$epane" "$eagent" "$etitle" "$ews")"
+            fi
             [[ -z "$ehint" ]] || display_header="$elabel · $ehint"
           fi
           break
@@ -1559,12 +1613,15 @@ load_credentials() {
 }
 
 poll_once() {
-  local offset=0 body wait_s=25
+  local offset=0 body wait_s=25 f
   # Queued messages or watched herdr panes: poll briefly so replies go out within seconds.
-  if compgen -G "$state_dir/outbox/*.json" >/dev/null; then
-    wait_s=1
-  elif compgen -G "$state_dir/watch/*.watch" >/dev/null; then
-    wait_s=2
+  for f in "$state_dir"/outbox/*.json; do
+    [[ -f "$f" ]] && { wait_s=1; break; }
+  done
+  if [[ "$wait_s" != 1 ]]; then
+    for f in "$state_dir"/watch/*.watch; do
+      [[ -f "$f" ]] && { wait_s=2; break; }
+    done
   fi
   [[ ! -f "$state_dir/offset" ]] || offset="$(cat "$state_dir/offset" 2>/dev/null || echo 0)"
   [[ "$offset" =~ ^[0-9]+$ ]] || offset=0

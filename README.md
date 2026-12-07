@@ -114,19 +114,28 @@ Control every running squad-devkit manager (in `tmux` or `herdr`) and any live a
    squad-devkit telegram start
    squad-devkit telegram status   # stop anytime with: squad-devkit telegram stop
    ```
+
+   Optional lines for `~/.config/squad-devkit/telegram.env`:
+
+   ```
+   TELEGRAM_PUSH_CONTENT=0   # default: push only a short notice
+   TELEGRAM_GUARD=1          # default: block dangerous tool calls
+   ```
+
+   Protect the Telegram account: two-step verification, passcode lock, log out unknown devices.
 5. Start managers inside `herdr` or `tmux` (`squad-devkit --tmux /path/to/repo`), or keep using your existing `herdr` panes — they are discovered automatically. Once paired, opening `squad-devkit` (e.g. after a reboot) also auto-starts the Telegram daemon in the background if it is not running (opt out with `SQUAD_DEVKIT_TELEGRAM_AUTOSTART=0`).
 
 ### Phone commands
 
 - `/list` — list all running managers and live `herdr` agents with their tab/pane names, numbers (`1`, `2`, …), and latest context (`title` or recent prompt).
-- `/new [agent] [project|-] [name]` — open a new `herdr` tab with an allowlisted agent (`squad`/`squad-devkit` default, `agy` with `--dangerously-skip-permissions`, `agy-safe`, `claude`, `claude-yolo`, `codex`, `opencode`, `grok`), auto-resolving project repos and respecting `telegram-exclude`.
+- `/new [agent] [project|-] [name]` — open a new `herdr` tab with an allowlisted agent (`squad`/`squad-devkit` default, `claude`, `agy`, `codex`, `opencode`, `grok`), auto-resolving project repos and respecting `telegram-exclude`. `claude` starts with the Telegram guard (see [Security](#security)).
 - `/close <n|name>` — close a tab/pane with an inline confirmation button (pass `-f` to skip confirmation).
 - `/<n|name> [text]` — shortcut for `/to`: switch to a tab/number (e.g. `/8` or `/myapp`) or send text directly (e.g. `/myapp check logs`, `/web_app status`).
 - `/to <n|name> <text>` — explicit send (useful if a tab shares a built-in command name).
 - `/name <n|name> <new-name>` (or `/rename`) — give any pane an easy short name (syncs with `herdr pane rename`; pass `-` to clear).
 - Plain text (or replying to any bot message) — sends directly to the current/replied target; bare `y`/`n`/`1`–`9` answers permission prompts directly.
-- `/summary [n|name]` (or `/sum`) — concise summary of the latest result on screen (default button **📝 Tóm tắt** on bot messages).
-- `/read [n|name]` — capture the full latest 35 lines from a pane's screen when you want more detail.
+- `/summary [n|name]` (or `/sum`) — concise summary of the latest result on screen (default button **📝 Tóm tắt** on bot messages); only for panes started by squad-devkit, and output is redacted.
+- `/read [n|name]` — capture the full latest 35 lines from a pane's screen when you want more detail; only for panes started by squad-devkit, and output is redacted.
 - `/key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>` — send an allowlisted control key.
 - Inline buttons under replies let you tap **Continue**, **Read more**, **Esc**, **Yes/No**, or **/list** without typing.
 - Exclude sensitive workspaces with `SQUAD_DEVKIT_TELEGRAM=0` or `~/.local/state/squad-devkit/telegram-exclude` (disable non-squad `herdr` discovery with `SQUAD_TELEGRAM_HERDR_DISCOVER=0`). See [Telegram remote](./docs/squad-devkit.md#telegram-remote) for security details.
@@ -142,7 +151,11 @@ Control every running squad-devkit manager (in `tmux` or `herdr`) and any live a
 
 ## Security
 
-Codex workers run sandboxed to the project. Claude workers run shell commands only inside Claude Code's sandbox. squad-devkit never stores credentials. See [SECURITY.md](./SECURITY.md) to report a vulnerability.
+Codex workers run sandboxed to the project. Claude workers run shell commands only inside Claude Code's sandbox. squad-devkit never stores credentials.
+
+Outbound Telegram text is redacted and only short notices are pushed by default; every Claude Code manager gets a Telegram guard hook while Telegram is configured, next to the plan guard. Details in [Telegram remote → Security](./docs/squad-devkit.md#telegram-security).
+
+See [SECURITY.md](./SECURITY.md) to report a vulnerability.
 
 ## Contributing
 
