@@ -92,6 +92,7 @@ fi
 if [[ -n "${FAKE_PLAIN_SLEEP:-}" ]]; then sleep "$FAKE_PLAIN_SLEEP"; fi
 echo 'Done. Files: none. Verification: ok.'
 EOF
+sed 's/^printf .grok:/printf '"'"'agy:/' "$test_bin/grok" >"$test_bin/agy"
 sed 's/^printf .grok:/printf '"'"'gemini:/' "$test_bin/grok" >"$test_bin/gemini"
 cat >"$test_bin/opencode" <<'EOF'
 #!/usr/bin/env bash
@@ -118,7 +119,7 @@ squad join manager --role manager-devkit --client claude --protocol-version 2 >/
 worker="$repo_root/scripts/squad-worker.sh"
 
 # Model selection crosses the CLI boundary, not just the status display.
-for engine in codex claude opencode grok; do
+for engine in codex claude opencode grok agy; do
   key="SQUAD_WORKER_$(printf '%s' "$engine" | tr '[:lower:]' '[:upper:]')_MODEL"
   for selection in override environment default; do
     expected=env-choice
@@ -705,11 +706,6 @@ for engine in grok ccr claude codex opencode; do
 done
 [[ "$("$worker" w --engine gemini --brief x 2>&1 || true)" == *'Unknown engine'* ]] || fail
 [[ "$("$worker" w --engine bogus --brief x 2>&1 || true)" == *'Unknown engine'* ]] || fail
-# agy was removed as a worker engine (it stays a manager).
-agy_status=0
-agy_output="$("$worker" w --engine agy --brief x 2>&1)" || agy_status=$?
-[[ "$agy_status" == 2 && "$agy_output" == *'agy can no longer run as a worker'* ]] || fail
-
 # The stall watchdog also covers engines that print the report on stdout.
 # shellcheck disable=SC2043 # one engine today; the loop body is per-engine.
 for engine in grok; do

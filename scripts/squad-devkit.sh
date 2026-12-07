@@ -50,7 +50,7 @@ Without an objective the manager opens an interactive chat and asks for one firs
   --manager CLI Manager CLI for this run: claude, codex, agy, gemini, grok, or
                 opencode (or set SQUAD_DEVKIT_MANAGER)
   --setup       Detect installed AI CLIs and choose the manager, workers and their order, then exit
-  --workers LIST          Only enable these worker engines (comma list of claude,codex,opencode,grok,ccr)
+  --workers LIST          Only enable these worker engines (comma list of claude,codex,opencode,grok,agy,ccr)
                           (or SQUAD_DEVKIT_WORKERS, or workers= in the config file)
   --disable-workers LIST  Exclude these worker engines
                           (or SQUAD_DEVKIT_DISABLE_WORKERS, or disabled_workers=)
@@ -112,7 +112,6 @@ reload_passthrough_args=()
 caller_worker_view="${SQUAD_WORKER_VIEW:-}"
 manager_client="${SQUAD_DEVKIT_MANAGER:-}"
 workers_opt="${SQUAD_DEVKIT_WORKERS:-}"
-workers_cli=0
 disable_workers_opt="${SQUAD_DEVKIT_DISABLE_WORKERS:-}"
 scout_cli=0
 scout_opt=""
@@ -172,12 +171,11 @@ while (( $# > 0 )); do
         exit 2
       fi
       if [[ "$1" == --workers ]]; then workers_opt="$2"; else disable_workers_opt="$2"; fi
-      workers_cli=1
       reload_passthrough_args+=("$1" "$2")
       shift
       ;;
-    --workers=*) workers_opt="${1#*=}"; workers_cli=1; reload_passthrough_args+=("$1") ;;
-    --disable-workers=*) disable_workers_opt="${1#*=}"; workers_cli=1; reload_passthrough_args+=("$1") ;;
+    --workers=*) workers_opt="${1#*=}"; reload_passthrough_args+=("$1") ;;
+    --disable-workers=*) disable_workers_opt="${1#*=}"; reload_passthrough_args+=("$1") ;;
     --scout)
       if (( $# < 2 )) || [[ -z "$2" ]]; then
         echo "Missing value for $1" >&2
@@ -498,8 +496,8 @@ in_list() {
 # means every engine is allowed; the disable list always wins.
 worker_enabled() {
   local allow="$workers_opt" deny="$disable_workers_opt"
-  [[ -n "$allow" ]] || allow="$(drop_agy_worker "$(devkit_config_get workers)")"
-  [[ -n "$deny" ]] || deny="$(drop_agy_worker "$(devkit_config_get disabled_workers)")"
+  [[ -n "$allow" ]] || allow="$(devkit_config_get workers)"
+  [[ -n "$deny" ]] || deny="$(devkit_config_get disabled_workers)"
   if [[ -n "$allow" ]] && ! in_list "$allow" "$1"; then return 1; fi
   if [[ -n "$deny" ]] && in_list "$deny" "$1"; then return 1; fi
   return 0
@@ -550,10 +548,10 @@ run_doctor() {
       fi
     fi
   done
-  # Upstream squad rejects --client agy/grok/ccr; those workers and the agy
-  # manager fall back to a client it accepts, so this is worth knowing but not an error.
+  # Upstream squad rejects --client agy/grok/ccr; those workers fall back to a
+  # client it accepts, so this is worth knowing but not an error.
   if command -v squad >/dev/null 2>&1 && ! squad help 2>&1 | grep -q 'agy'; then
-    printf '  [INFO]    squad is the upstream build: ccr joins as claude, grok and an agy manager as codex. ./install.sh keeps their own names.\n'
+    printf '  [INFO]    squad is the upstream build: ccr joins as claude, grok and agy as codex. ./install.sh keeps their own names.\n'
   fi
   printf '\n'
 
@@ -851,28 +849,9 @@ if (( list_projects == 1 )); then
 fi
 
 # Validate and dedupe worker lists (flag > env > config) before any use.
-known_workers="claude codex opencode grok ccr"
-agy_worker_message='agy can no longer run as a worker: Antigravity blocks CLI calls from other AI agents. Use opencode, codex, claude, grok or ccr.'
-# Prints a worker list without agy (no note); used where the list is only read.
-drop_agy_worker() {
-  local item out=""
-  for item in ${1//,/ }; do
-    [[ "$item" == agy ]] || out="${out:+$out,}$item"
-  done
-  printf '%s' "$out"
-}
-# normalize_worker_list LIST NAME: agy on the command line is an error; from the
-# saved config or the environment it is dropped with one note.
+known_workers="claude codex opencode grok agy ccr"
 normalize_worker_list() {
-  local item out="" kept
-  if [[ " ${1//,/ } " == *" agy "* ]]; then
-    if (( workers_cli == 1 )); then
-      echo "$agy_worker_message" >&2
-      exit 2
-    fi
-    kept="$(drop_agy_worker "$1")"
-    set -- "$kept" "${2:-}"
-  fi
+  local item out=""
   for item in ${1//,/ }; do
     [[ " $known_workers " == *" $item "* ]] || {
       echo "Unknown worker: $item (use one of: ${known_workers// /, })" >&2
@@ -903,7 +882,7 @@ if (( scout_cli == 1 )); then
   fi
 elif [[ -n "${SQUAD_WORKER_SCOUT_ENGINE:-}" ]]; then
   if [[ "$SQUAD_WORKER_SCOUT_ENGINE" == *:* ]]; then
-    echo "Unknown scout engine: $SQUAD_WORKER_SCOUT_ENGINE (use claude, codex, opencode, grok, or ccr)" >&2
+    echo "Unknown scout engine: $SQUAD_WORKER_SCOUT_ENGINE (use claude, codex, opencode, grok, agy, or ccr)" >&2
     exit 2
   fi
   squad_worker_parse_scout_spec "$SQUAD_WORKER_SCOUT_ENGINE${SQUAD_WORKER_SCOUT_MODEL:+:$SQUAD_WORKER_SCOUT_MODEL}" || exit 2
@@ -926,7 +905,7 @@ else
   fi
   if [[ -n "$cfg_scout_engine" ]]; then
     if [[ "$cfg_scout_engine" == *:* ]]; then
-      echo "Unknown scout engine: $cfg_scout_engine (use claude, codex, opencode, grok, or ccr)" >&2
+      echo "Unknown scout engine: $cfg_scout_engine (use claude, codex, opencode, grok, agy, or ccr)" >&2
       exit 2
     fi
     squad_worker_parse_scout_spec "$cfg_scout_engine${cfg_scout_model:+:$cfg_scout_model}" || exit 2
@@ -992,7 +971,7 @@ require_command squad
 worker_engines=()
 # Worker engines in the effective allow-list order when one is set (so the
 # manager prefers them in the order the human chose), otherwise the built-in
-# trust order (claude > codex > opencode > grok > ccr).
+# trust order (claude > codex > opencode > grok, agy > ccr).
 if [[ -n "$workers_opt" ]]; then
   for engine in ${workers_opt//,/ }; do
     if command -v "$engine" >/dev/null 2>&1 && worker_enabled "$engine"; then
@@ -1008,7 +987,7 @@ else
   done
 fi
 if (( ${#worker_engines[@]} == 0 && clean_only == 0 )); then
-  echo "Note: no worker engine (claude, codex, opencode, grok, ccr) is installed; the manager will do the work itself." >&2
+  echo "Note: no worker engine (claude, codex, opencode, grok, agy, ccr) is installed; the manager will do the work itself." >&2
 fi
 if (( clean_only > 0 )); then
   if [[ -d "$project_directory/.squad" ]]; then

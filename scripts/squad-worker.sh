@@ -84,6 +84,7 @@ Engines, most trusted first:
   codex    codex exec, sandboxed to the project (--profile, default: CLI configuration)
   opencode OpenCode headless (experimental)
   grok     Grok Build headless (experimental)
+  agy      Antigravity CLI headless (experimental)
   ccr      Claude Code through claude-code-router: cheap model, file tools only
 
 Options:
@@ -112,7 +113,7 @@ Options:
   --worktree         Work in an isolated git worktree (default in git repositories,
                      except for the reviewer, researcher, scout and security roles)
   --no-worktree      Work directly in the project directory
-  --yolo             Bypass permissions and sandbox (claude, codex only;
+  --yolo             Bypass permissions and sandbox (claude, codex, agy only;
                      inherited from SQUAD_DEVKIT_YOLO=1)
   --sandbox          Run shell commands in engine sandbox (default)
   --no-sandbox       Disable engine sandbox
@@ -471,7 +472,7 @@ if (( models == 1 )); then
   if [[ -n "$engine" ]]; then
     catalog_engines=("$engine")
   else
-    for candidate_engine in claude codex opencode grok ccr; do
+    for candidate_engine in claude codex opencode grok agy ccr; do
       command -v "$candidate_engine" >/dev/null 2>&1 && catalog_engines+=("$candidate_engine")
     done
   fi
@@ -1281,12 +1282,8 @@ scout_enabled_installed_engines() {
   if [[ -z "$deny" ]] && declare -f devkit_config_get >/dev/null 2>&1; then
     deny="$(devkit_config_get disabled_workers)"
   fi
-  local clean_allow="" item
-  for item in ${allow//,/ }; do
-    [[ "$item" == agy ]] || clean_allow="${clean_allow:+$clean_allow,}$item"
-  done
-  for eng in claude codex opencode grok ccr; do
-    if [[ -n "$clean_allow" ]] && ! scout_in_list "$clean_allow" "$eng"; then continue; fi
+  for eng in claude codex opencode grok agy ccr; do
+    if [[ -n "$allow" ]] && ! scout_in_list "$allow" "$eng"; then continue; fi
     if [[ -n "$deny" ]] && scout_in_list "$deny" "$eng"; then continue; fi
     if command -v "$eng" >/dev/null 2>&1; then
       printf '%s\n' "$eng"
@@ -1316,7 +1313,7 @@ if [[ "$role" == scout ]]; then
   scout_read_configured_target
   if [[ -n "$cfg_scout_engine" ]]; then
     if [[ "$cfg_scout_engine" == *:* ]]; then
-      echo "Unknown scout engine: $cfg_scout_engine (use claude, codex, opencode, grok, or ccr)" >&2
+      echo "Unknown scout engine: $cfg_scout_engine (use claude, codex, opencode, grok, agy, or ccr)" >&2
       exit 2
     fi
     squad_worker_parse_scout_spec "$cfg_scout_engine${cfg_scout_model:+:$cfg_scout_model}" || exit 2
@@ -1368,14 +1365,10 @@ if [[ -z "$engine" ]]; then
   usage >&2
   exit 2
 fi
-if [[ "$engine" == agy ]]; then
-  echo 'agy can no longer run as a worker: Antigravity blocks CLI calls from other AI agents. Use opencode, codex, claude, grok or ccr.' >&2
-  exit 2
-fi
 if [[ "$role" == sub-manager ]]; then
   case "$engine" in
-    claude|codex) ;;
-    *) echo "sub-manager engine must be claude or codex" >&2; exit 2 ;;
+    agy|claude|codex) ;;
+    *) echo "sub-manager engine must be agy, claude or codex" >&2; exit 2 ;;
   esac
 fi
 resolve_hierarchy() {
@@ -1421,8 +1414,8 @@ case "$view" in
 esac
 if [[ "$yolo" == 1 ]]; then
   case "$engine" in
-    claude|codex) ;;
-    *) echo 'YOLO supports only claude, codex' >&2; exit 2 ;;
+    claude|codex|agy) ;;
+    *) echo 'YOLO supports only claude, codex, and agy' >&2; exit 2 ;;
   esac
   if [[ "${SQUAD_WORKER_SANDBOX:-}" == 1 || "$sandbox_flag_set" == *s* ]]; then
     echo 'YOLO and --sandbox (or SQUAD_WORKER_SANDBOX=1) are mutually exclusive' >&2
@@ -1954,6 +1947,8 @@ process_started="$(squad_pid_started "$$" || true)"
 run_profile=""
 [[ "$engine" == codex ]] && run_profile="$profile"
 actual_model=unknown
+configured_model=unknown
+configured_model_source=unknown
 tokens_in=""
 tokens_cached=""
 tokens_out=""
@@ -1986,6 +1981,9 @@ write_status() {
       [[ -z "$loop_max" ]] || printf 'loop_iter=%s\nloop_max=%s\n' "$loop_iter" "$loop_max"
     fi
     printf 'requested_model=%s\nmodel_source=%s\nactual_model=%s\n' "$model" "$model_source" "$actual_model"
+    if [[ "$engine" == agy ]]; then
+      printf 'configured_model=%s\nconfigured_model_source=%s\n' "$configured_model" "$configured_model_source"
+    fi
     printf 'title=%s\ntask=%s\nstate=%s\nreason=%s\n' \
       "$(printf '%s' "$title" | tr '\n' ' ')" "$task_id" "$state" "${failure_reason:-$stop_reason}"
     printf 'host=%s\nengine_pid=%s\nengine_pgid=%s\nengine_started=%s\nsandbox=%s\n' "$worker_host" "$run_engine_pid" "$engine_pgid" "$engine_started" "$run_sandbox"
@@ -2313,7 +2311,7 @@ output_age() {
 
 write_live() {
   local summary metrics activity input cached output tmp
-  case "$engine" in codex|claude|ccr|opencode) ;; *) return 0 ;; esac
+  case "$engine" in codex|claude|ccr|agy|opencode) ;; *) return 0 ;; esac
   squad_has_jq || return 0
   summary="$(summarise_log "$log_file" "$engine" 1)" || return 0
   # Preserve empty tab-separated token fields as zero.
@@ -2355,6 +2353,14 @@ if (( status == 0 )); then
         actual_model="$reported_model"
         model_changed=1
       fi
+      if [[ "$engine" == agy ]]; then
+        reported_configured="$(squad_worker_agy_configured_model "$log_file")"
+        if [[ -n "$reported_configured" && ( "$reported_configured" != "$configured_model" || "$configured_model_source" != agy-init ) ]]; then
+          configured_model="$reported_configured"
+          configured_model_source=agy-init
+          model_changed=1
+        fi
+      fi
       [[ "$model_changed" == 0 ]] || write_status running
     fi
     live_now="$(date +%s)"
@@ -2393,6 +2399,13 @@ fi
 
 reported_model="$(squad_engine reported_models "$log_file")"
 [[ -z "$reported_model" ]] || actual_model="$reported_model"
+if [[ "$engine" == agy ]]; then
+  reported_configured="$(squad_worker_agy_configured_model "$log_file")"
+  if [[ -n "$reported_configured" ]]; then
+    configured_model="$reported_configured"
+    configured_model_source=agy-init
+  fi
+fi
 
 # Token usage, summed from the engine's JSON events, for the monitor and the
 # savings summary.

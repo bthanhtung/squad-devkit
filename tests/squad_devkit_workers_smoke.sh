@@ -21,7 +21,7 @@ export PATH="$tmpdir/bin"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 # Create mock CLI binaries
-for cli in squad jq tmux claude codex opencode ccr grok; do
+for cli in squad jq tmux claude codex opencode ccr grok agy; do
   cat << MOCK > "$tmpdir/bin/$cli"
 #!/usr/bin/env bash
 if [[ "\$*" == *"--version"* ]]; then echo "$cli version 1.0.0"; fi
@@ -42,6 +42,7 @@ grep -q "codex.*\[enabled\]" <<<"$out" || fail "unexpected output: $out"
 grep -q "opencode.*\[enabled\]" <<<"$out" || fail "unexpected output: $out"
 grep -q "ccr.*\[enabled\]" <<<"$out" || fail "unexpected output: $out"
 grep -q "grok.*\[enabled\]" <<<"$out" || fail "unexpected output: $out"
+grep -q "agy.*\[enabled\]" <<<"$out" || fail "unexpected output: $out"
 echo "PASS: Test 1"
 
 echo "=== Test 2: CLI flag --workers opencode ==="
@@ -143,7 +144,7 @@ MOCK
 [[ "$status" == 0 ]] || fail "fake squad with jq returned $status"
 grep -q "\[OK\].*jq.*(squad jq)" <<<"$out" || fail "doctor missing (squad jq)"
 
-out=$("$DEVKIT" --doctor --disable-workers claude,codex,opencode,grok,ccr)
+out=$("$DEVKIT" --doctor --disable-workers claude,codex,opencode,grok,agy,ccr)
 grep -q 'Manager will work without sub-workers' <<<"$out" || fail "all-disabled diagnostic"
 if grep -q '\[enabled\]' <<<"$out"; then fail "disabled worker enabled"; fi
 
@@ -158,7 +159,7 @@ grep -q 'codex.*\[disabled\]' <<<"$out" || fail "deny must win over allow"
 out=$(SQUAD_DEVKIT_DISABLE_WORKERS=opencode "$DEVKIT" --doctor --workers opencode,codex)
 grep -q 'opencode.*\[disabled\]' <<<"$out" || fail "environment deny must apply"
 grep -q 'codex.*\[enabled\]' <<<"$out" || fail "environment deny must override config"
-# agy can no longer be a worker: a saved config naming it is accepted silently.
+# A saved config and an explicit selection both enable agy.
 cat << CFG > "$HOME/.config/squad-devkit/config"
 manager=codex
 workers=opencode,agy
@@ -167,11 +168,11 @@ status=0
 out=$("$DEVKIT" --dry-run --manager codex 2>"$tmpdir/warnings") || status=$?
 [[ "$status" == 0 ]] || fail "config naming agy must not fail the launcher (exit $status): $(cat "$tmpdir/warnings")"
 [[ "$(grep -c 'ignoring agy in' "$tmpdir/warnings")" == 0 ]] || fail "agy note must not be printed: $(cat "$tmpdir/warnings")"
-grep -q "Installed worker engines, most trusted first: opencode" <<<"$out" || fail "agy not dropped from the worker order: $out"
+grep -q "Installed worker engines, most trusted first:.*agy" <<<"$out" || fail "agy missing from worker order: $out"
 status=0
-"$DEVKIT" --dry-run --manager codex --workers agy >/dev/null 2>"$tmpdir/warnings" || status=$?
-[[ "$status" == 2 ]] || fail "--workers agy must exit 2, got $status"
-grep -q 'agy can no longer run as a worker' "$tmpdir/warnings" || fail "missing agy worker message"
+out=$("$DEVKIT" --dry-run --manager codex --workers agy 2>"$tmpdir/warnings") || status=$?
+[[ "$status" == 0 ]] || fail "--workers agy failed with exit $status: $(cat "$tmpdir/warnings")"
+grep -q 'Installed worker engines, most trusted first: agy' <<<"$out" || fail "agy missing from worker order: $out"
 /bin/rm -f "$HOME/.config/squad-devkit/config"
 
 echo "ALL WORKER TESTS PASSED!"
