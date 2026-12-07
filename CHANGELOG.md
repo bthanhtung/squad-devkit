@@ -11,6 +11,7 @@ releases.
 
 ### Behaviour changes
 - Claude workers launched with `--role researcher` now get the `WebSearch` and `WebFetch` tools, pre-approved for headless runs; their shell stays sandboxed.
+
 - The swarm view uses plan Goal titles, labeled outcome colors and a completion count; card row 5 prioritizes scope violations, questions/answers, activity/tokens, then ownership.
 - The default swarm view (`w`) keeps its original manager/owner frame while integrating a nonduplicating plan DAG, selected worker data flow and summarised conversation; task counts exclude workers outside the active plan.
 - High-risk or high-complexity plans require an approved strong reviewer run on the plan before editing workers launch; attempt 3 prints a strong reviewer diagnosis command.
@@ -22,6 +23,13 @@ releases.
 - Printed reports and task summaries are capped at `SQUAD_WORKER_REPORT_LINES` (default 40); verification results appear first.
 - Fix runs reuse the worktree and receive the previous round's report and diff stat.
 - The manager prompt lists mapped models as text.
+
+### Security
+- Outbound Telegram text and every outbox spool file are redacted before sending, stripping private keys, API keys, tokens, JWTs, `Bearer`/`Basic` values, credentials, emails, phone numbers, and ID numbers.
+- Telegram pushes only short notices by default (`Finished a turn. Tap Summary or /read to view.`, herdr `<label> finished.` / `<label> needs your input.`, worker alerts); set `TELEGRAM_PUSH_CONTENT=1` to restore full (still redacted) replies.
+- `/read` and `/summary` (and their buttons) only work on panes started by squad-devkit, and their output is redacted.
+- `/new` from Telegram no longer launches agents with skip-permissions flags: `claude-yolo` is removed, and `agy` no longer gets `--dangerously-skip-permissions` (the `agy-safe` alias is used); the allowlisted agents are `squad`/`squad-devkit`, `claude`, `agy`, `codex`, `opencode`, and `grok`.
+- A PreToolUse guard hook (`scripts/lib/squad-telegram-guard.sh`) is added to every Claude Code manager started while Telegram is configured (not only `/new claude`), appended after the existing plan guard, so it cannot be bypassed by a yolo agent alias or `--dangerously-skip-permissions`; set `TELEGRAM_GUARD=0` to disable only this guard.
 
 ### Added
 - Worker runs snapshot their plan (`plan_snapshot`, `plan_sha256`), retain reasoning-token counts, and report cost as engine-reported, price-estimated, or unknown; `squad-devkit --stats` adds a Cost column. Per-model prices use `.squad/prices.json` and `templates/devkit/prices.json.example`.
