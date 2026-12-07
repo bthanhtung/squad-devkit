@@ -109,6 +109,14 @@ if [[ "$pid" == "$(cat "$SQUAD_DEVKIT_TELEGRAM_STATE/daemon.pid" 2>/dev/null)" ]
 elif grep -qx "$pid" "$FAKE_DIR/not_manager" 2>/dev/null; then echo "vim notes.txt"; else echo "bash /x/squad-devkit-manager.sh claude"; fi
 EOF
 chmod +x "$bin/curl" "$bin/herdr" "$bin/tmux" "$bin/ps"
+
+# Fake manager process so the real ps shows a squad-devkit-manager command.
+cat >"$bin/squad-devkit-manager" <<'EOF'
+#!/usr/bin/env bash
+sleep 300
+EOF
+chmod +x "$bin/squad-devkit-manager"
+
 export PATH="$bin:$PATH"
 
 # --- helpers ---------------------------------------------------------------
@@ -146,10 +154,10 @@ ws_a="$temp_directory/ws/projA"
 ws_b="$temp_directory/ws/projB"
 ws_c="$temp_directory/ws/projC"
 mkdir -p "$ws_a" "$ws_b" "$ws_c"
-sleep 300 & pid_a=$!
-sleep 300 & pid_b=$!
-sleep 300 & pid_c=$!
-sleep 300 & pid_d=$!
+squad-devkit-manager & pid_a=$!
+squad-devkit-manager & pid_b=$!
+squad-devkit-manager & pid_c=$!
+squad-devkit-manager & pid_d=$!
 keep_pids=("$pid_a" "$pid_b" "$pid_c" "$pid_d")
 HERDR_PANE_ID=p_1 tg_registry_write projA/manager-1 manager-1 "$ws_a" "$pid_a" claude
 TMUX_PANE=%5 TMUX=/tmp/tmux-501/default,1,0 tg_registry_write projB/manager-1 manager-1 "$ws_b" "$pid_b" claude
@@ -300,8 +308,64 @@ fixture "$(upd 90 42 private "/help")"
 run_once
 [[ "$(sent_texts)" == *"/list"*"/to"*"/help"* ]] || fail
 
-# 10. Outbox: sent in order with prefixes and escaped HTML, deleted on 200,
-# kept on failure.
+# 9b. Redaction: every secret/PII pattern is replaced; SHAs, UUIDs, dates and
+# paths are untouched. Spool files hold no secret; outbound sends are redacted.
+redact() { tg_redact "$1"; }
+priv="$(printf '%s\n' '-----BEGIN RSA PRIVATE KEY-----' 'MIIEsecretmaterial' '-----END RSA PRIVATE KEY-----')"
+[[ "$(redact "$priv")" == "[REDACTED:private-key]" ]] || fail
+[[ "$(redact "bot 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")" == "bot [REDACTED:telegram-token]" ]] || fail
+[[ "$(redact "key sk-ant-abcdefghijklmnop")" == "key [REDACTED:api-key]" ]] || fail
+[[ "$(redact "key sk-abcdefghijklmnopqrstu")" == "key [REDACTED:api-key]" ]] || fail
+[[ "$(redact "g ghp_abcdefghijklmnopqrstuvwx")" == "g [REDACTED:git-token]" ]] || fail
+[[ "$(redact "g github_pat_abcdefghijklmnopqrstuv")" == "g [REDACTED:git-token]" ]] || fail
+[[ "$(redact "g glpat-abcdefghijklmnopqrstuv")" == "g [REDACTED:git-token]" ]] || fail
+[[ "$(redact "s xoxb-1234567890")" == "s [REDACTED:slack-token]" ]] || fail
+[[ "$(redact "a AKIAABCDEFGHIJKLMNOP")" == "a [REDACTED:aws-key]" ]] || fail
+google_key="AIza$(printf 'A%.0s' $(seq 1 35))"
+[[ "$(redact "g $google_key")" == "g [REDACTED:google-key]" ]] || fail
+[[ "$(redact "j eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghijkl")" == "j [REDACTED:jwt]" ]] || fail
+[[ "$(redact "Authorization: Bearer abcdefghijklmno")" == "Authorization: Bearer [REDACTED:auth]" ]] || fail
+[[ "$(redact "password=hunter2")" == "password=[REDACTED:secret]" ]] || fail
+[[ "$(redact "token=abcd1234")" == "token=[REDACTED:secret]" ]] || fail
+[[ "$(redact "PGPASSWORD=s3cretpw")" == "PGPASSWORD=[REDACTED:secret]" ]] || fail
+[[ "$(redact '{"password": "hunter2"}')" == '{"password": "[REDACTED:secret]"}' ]] || fail
+[[ "$(redact '{"apiKey":"abcd1234efgh"}')" == '{"apiKey":"[REDACTED:secret]"}' ]] || fail
+[[ "$(redact "api_key: \"abcd1234\"")" == "api_key: \"[REDACTED:secret]\"" ]] || fail
+[[ "$(redact "mysql -uroot -p'S3cret!' db")" == "mysql -uroot -p'[REDACTED:secret]' db" ]] || fail
+[[ "$(redact "mysqldump -pS3cret db")" == "mysqldump -p[REDACTED:secret] db" ]] || fail
+[[ "$(redact "mysql -uroot -P3306 db")" == "mysql -uroot -P3306 db" ]] || fail
+[[ "$(redact "mysql -uroot -p db")" == "mysql -uroot -p db" ]] || fail
+truncated_priv="$(printf '%s\n' '-----BEGIN RSA PRIVATE KEY-----' 'MIIEsecretmaterial')"
+[[ "$(redact "$truncated_priv")" == "[REDACTED:private-key]" ]] || fail
+[[ "$(redact "https://alice:pw12345@example.com/x")" == "https://[REDACTED:credentials]@example.com/x" ]] || fail
+[[ "$(redact "mail a.b@example.com")" == "mail [REDACTED:email]" ]] || fail
+[[ "$(redact "call 0912345678")" == "call [REDACTED:phone]" ]] || fail
+[[ "$(redact "call +84987654321")" == "call [REDACTED:phone]" ]] || fail
+[[ "$(redact "cccd 012345678901")" == "cccd [REDACTED:id-number]" ]] || fail
+safe_text="sha 0123456789abcdef0123456789abcdef01234567 uuid 550e8400-e29b-41d4-a716-446655440000 date 2026-12-07 path /Users/x/src/a.rs:42"
+[[ "$(redact "$safe_text")" == "$safe_text" ]] || fail
+# A spooled message never stores the secret on disk.
+reset_fake
+rm -rf "$state/outbox"
+spool_secret='token=supersecret123 mail a.b@example.com ghp_abcdefghijklmnopqrstuvwx'
+tg_spool_put projA/manager-1 reply "$spool_secret"
+spool_file="$(find "$state/outbox" -maxdepth 1 -name '*.json' | head -n 1)"
+[[ -f "$spool_file" ]] || fail
+if grep -q 'supersecret123\|a\.b@example\.com\|ghp_' "$spool_file"; then fail; fi
+grep -q '\[REDACTED:secret\]' "$spool_file" || fail
+rm -rf "$state/outbox"
+
+# 10. Outbox: by default only metadata leaves; with TELEGRAM_PUSH_CONTENT=1 the
+# (redacted) text is sent with prefixes and escaped HTML, deleted on 200, kept
+# on failure.
+reset_fake
+tg_spool_put projA/manager-1 reply "secret reply body"
+tg_spool_put "proj<X>/m" worker $'dev done\nsecond line'
+run_once
+out="$(sent_texts)"
+[[ "$out" == *"Finished a turn. Tap Summary or /read to view."* && "$out" != *"secret reply body"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"🔧 dev done"* && "$out" != *"second line"* ]] || { echo "$out" >&2; fail; }
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42" "TELEGRAM_PUSH_CONTENT=1"
 reset_fake
 rm -rf "$state/outbox"
 tg_spool_put projA/manager-1 reply 'a <b> & "q"'
@@ -323,6 +387,11 @@ rm -f "$FAKE_DIR/fail_send"
 run_once
 [[ "$(find "$state/outbox" -name '*.json' | wc -l | tr -d ' ')" == 0 ]] || fail
 [[ "$(sent_texts)" == *"keep me"* ]] || fail
+# Outbound content is redacted too.
+reset_fake
+tg_spool_put projA/manager-1 reply "visible password=hunter2"
+run_once
+[[ "$(sent_texts)" == *"password=[REDACTED:secret]"* && "$(sent_texts)" != *hunter2* ]] || { sent_texts >&2; fail; }
 # Long text with many escapes is split below 4096 characters, entities intact.
 reset_fake
 tg_spool_put projA/manager-1 reply "$(printf '&%.0s' $(seq 1 3000))"
@@ -398,6 +467,9 @@ run_once
 rmdir "$state/offset.tmp"
 [[ ! -s "$inject" && "$(sent_count)" == 0 ]] || fail
 grep -q 'offset-write-failed' "$state/daemon.log" || fail
+
+# Back to the default: no content pushed.
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42"
 
 # 11. Excluded workspaces are hidden from /list and cannot be targeted.
 printf '%s\n' "$ws_b" >"$state/../telegram-exclude"
@@ -549,19 +621,21 @@ echo working >"$FAKE_DIR/herdr_status"
 echo 10 >"$FAKE_DIR/herdr_seq"
 fixture "$(upd 301 42 private "/to herdr/w1:p99 hello herdr")" \
   "$(upd 302 42 private "/read")" \
+  "$(upd 340 42 private "/summary")" \
   "$(upd 303 42 private "/key Esc")"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] hello herdr>' "$inject" || { cat "$inject" >&2; fail; }
 grep -qF 'herdr <pane> <send-keys> <w1:p99> <esc>' "$inject" || { cat "$inject" >&2; fail; }
-[[ "$(sent_texts)" == *"All done! Updated 2 files."* ]] || { sent_texts >&2; fail; }
-[[ "$(sent_texts)" != *"────────"* && "$(sent_texts)" != *"npm run preview running"* ]] || { sent_texts >&2; fail; }
-# Turn finishes (working -> idle, seq bumps): daemon auto-sends summary with inline buttons.
+[[ "$(sent_texts)" == *"/read is only available for panes started by squad-devkit."* ]] || { sent_texts >&2; fail; }
+[[ "$(sent_texts)" == *"/summary is only available for panes started by squad-devkit."* ]] || { sent_texts >&2; fail; }
+[[ "$(sent_texts)" != *"All done! Updated 2 files."* ]] || { sent_texts >&2; fail; }
+# Turn finishes (working -> idle, seq bumps): metadata only by default, buttons attached.
 reset_fake
 echo idle >"$FAKE_DIR/herdr_status"
 echo 11 >"$FAKE_DIR/herdr_seq"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
-[[ "$(sent_texts)" == *"All done! Updated 2 files."* ]] || { sent_texts >&2; fail; }
-[[ "$(sent_texts)" != *"────────"* && "$(sent_texts)" != *"npm run preview running"* ]] || { sent_texts >&2; fail; }
+[[ "$(sent_texts)" == *"herdr/w1:p99 finished."* ]] || { sent_texts >&2; fail; }
+[[ "$(sent_texts)" != *"All done!"* && "$(sent_texts)" != *"────────"* && "$(sent_texts)" != *"npm run preview running"* ]] || { sent_texts >&2; fail; }
 jq -e 'select(.method == "sendMessage") | .body.reply_markup.inline_keyboard[0][0].callback_data == "act:continue:herdr/w1:p99"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
 # Tapping the Continue inline button sends "tiếp tục" to that pane and answers the callback.
 reset_fake
@@ -570,6 +644,18 @@ fixture "$cb_upd"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] tiếp tục>' "$inject" || { cat "$inject" >&2; fail; }
 jq -e 'select(.method == "answerCallbackQuery") | .body.callback_query_id == "cb-1"' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+# With TELEGRAM_PUSH_CONTENT=1 the watch sends the redacted pane text again.
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42" "TELEGRAM_PUSH_CONTENT=1"
+reset_fake
+echo idle >"$FAKE_DIR/herdr_status"
+echo 12 >"$FAKE_DIR/herdr_seq"
+fixture "$(upd 341 42 private "/to herdr/w1:p99 again")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+echo 13 >"$FAKE_DIR/herdr_seq"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+[[ "$(sent_texts)" == *"All done! Updated 2 files."* ]] || { sent_texts >&2; fail; }
+[[ "$(sent_texts)" != *"────────"* && "$(sent_texts)" != *"npm run preview running"* ]] || { sent_texts >&2; fail; }
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42"
 
 # Tab-label resolution, fresh latest prompt over stale Claude title (including NBSP + skipping /compact), case-insensitive /to, and /name (/rename).
 cat >"$bin/herdr" <<'EOF'
@@ -681,13 +767,16 @@ printf '\n' >>"$FAKE_DIR/inject.log"
 EOF
 chmod +x "$bin/herdr"
 
-# /new default (squad-devkit), agy skip-permission in resolved project, codex with custom tab name, and excluded workspace block.
+# /new default (squad-devkit), agy (no skip-permissions), codex with custom tab
+# name, claude with the guard --settings, claude-yolo rejected, excluded block.
 reset_fake
 fixture "$(upd 320 42 private "/new")" \
   "$(upd 321 42 private "/new agy appchat mychat")" \
   "$(upd 322 42 private "/new codex - codex-lab")" \
   "$(upd 323 42 private "/new secret-proj")" \
-  "$(upd 324 42 private "/new agy - 123")"
+  "$(upd 324 42 private "/new agy - 123")" \
+  "$(upd 330 42 private "/new claude - myclaude")" \
+  "$(upd 331 42 private "/new claude-yolo - nope")"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force \
   SQUAD_DEVKIT_PROJECT_ROOT="$temp_directory/roots" \
   SQUAD_DEVKIT_GENERAL_WORKSPACE="$temp_directory/genws" \
@@ -698,14 +787,46 @@ genws_real="$(cd "$temp_directory/genws" && pwd -P)"
 grep -qF "herdr <tab> <create> <--workspace> <w1> <--cwd> <$genws_real> <--label> <squad-devkit> <--no-focus>" "$inject" || { cat "$inject" >&2; fail; }
 grep -qF 'herdr <pane> <run> <w1:p101> <squad-devkit>' "$inject" || { cat "$inject" >&2; fail; }
 grep -qF "herdr <tab> <create> <--workspace> <w1> <--cwd> <$appchat_real> <--label> <mychat> <--no-focus>" "$inject" || { cat "$inject" >&2; fail; }
-grep -qF 'herdr <pane> <run> <w1:p101> <agy --dangerously-skip-permissions>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <run> <w1:p101> <agy>' "$inject" || { cat "$inject" >&2; fail; }
 grep -qF "herdr <tab> <create> <--workspace> <w1> <--cwd> <$genws_real> <--label> <codex-lab> <--no-focus>" "$inject" || { cat "$inject" >&2; fail; }
 grep -qF 'herdr <pane> <run> <w1:p101> <codex>' "$inject" || { cat "$inject" >&2; fail; }
+grep -qF 'herdr <pane> <run> <w1:p101> <claude --settings' "$inject" || { cat "$inject" >&2; fail; }
+[[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$state/guard-settings.json")" == "$devkit/scripts/lib/squad-telegram-guard.sh" ]] || { cat "$state/guard-settings.json" >&2; fail; }
+[[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].timeout' "$state/guard-settings.json")" == 10 ]] || fail
+[[ "$(file_mode "$state/guard-settings.json")" == 600 ]] || fail
 ! grep -qF "secret-proj" "$inject" || { cat "$inject" >&2; fail; }
+! grep -qF 'herdr <pane> <run> <w1:p101> <claude-yolo' "$inject" || { cat "$inject" >&2; fail; }
 [[ "$out" == *"excluded from Telegram"* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"not all digits"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"Project 'claude-yolo' not found."* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"Đã mở tab mychat [agy]"* ]] || { echo "$out" >&2; fail; }
 jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[1][1].callback_data == "act:askclose:mychat")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+
+# TELEGRAM_GUARD=0 launches plain claude, without --settings.
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42" "TELEGRAM_GUARD=0"
+reset_fake
+fixture "$(upd 332 42 private "/new claude - noguard")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force \
+  SQUAD_DEVKIT_PROJECT_ROOT="$temp_directory/roots" \
+  SQUAD_DEVKIT_GENERAL_WORKSPACE="$temp_directory/genws" \
+  run_once
+grep -qF 'herdr <pane> <run> <w1:p101> <claude>' "$inject" || { cat "$inject" >&2; fail; }
+! grep -qF '<claude --settings' "$inject" || { cat "$inject" >&2; fail; }
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42"
+
+# Guard settings cannot be written: /new claude is refused, no tab is opened.
+chmod 400 "$state/guard-settings.json"
+reset_fake
+fixture "$(upd 333 42 private "/new claude - noguardsettings")"
+SQUAD_TELEGRAM_HERDR_DISCOVER=force \
+  SQUAD_DEVKIT_PROJECT_ROOT="$temp_directory/roots" \
+  SQUAD_DEVKIT_GENERAL_WORKSPACE="$temp_directory/genws" \
+  run_once
+out="$(sent_texts)"
+[[ "$out" == *"Could not prepare the guard settings; not starting claude."* ]] || { echo "$out" >&2; fail; }
+! grep -qF 'herdr <tab> <create>' "$inject" || { cat "$inject" >&2; fail; }
+! grep -qF '<claude>' "$inject" || { cat "$inject" >&2; fail; }
+chmod 600 "$state/guard-settings.json"
 
 # /close asks confirmation via inline buttons; cancel does not close; confirm closes pane.
 reset_fake
@@ -756,20 +877,29 @@ reset_fake
 HERDR_PANE_ID=w1:p99 tg_spool_put ".squad-devkit/manager-2" worker $'Worker dev-1 (dev · claude): ✅ Done (exit 0)\n• Task: Build chat service\n• Project: appchat-demo\n• Summary: All tests passed.'
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 out="$(sent_texts)"
+[[ "$out" == *"<b>Demo-Tab</b>"* && "$out" != *"ep015 render in progress"* && "$out" != *"Ancient Stale Title"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"🔧 Worker dev-1 (dev · claude): ✅ Done (exit 0)"* && "$out" != *"Task:"* ]] || { echo "$out" >&2; fail; }
+jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[0][0].callback_data == "act:summary:Demo-Tab")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+# With TELEGRAM_PUSH_CONTENT=1 the full (redacted) worker text and pane context go out.
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42" "TELEGRAM_PUSH_CONTENT=1"
+reset_fake
+HERDR_PANE_ID=w1:p99 tg_spool_put ".squad-devkit/manager-2" worker $'Worker dev-1 (dev · claude): ✅ Done (exit 0)\n• Task: Build chat service\n• Project: appchat-demo\n• Summary: All tests passed.'
+SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
+out="$(sent_texts)"
 [[ "$out" == *"<b>Demo-Tab · ep015 render in progress</b>"* && "$out" != *"Ancient Stale Title"* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"• <b>Task:</b> Build chat service"* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"• <b>Project:</b> appchat-demo"* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"• <b>Summary:</b> All tests passed."* ]] || { echo "$out" >&2; fail; }
-jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[0][0].callback_data == "act:summary:Demo-Tab")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42"
 
-# Tapping 📝 Tóm tắt (act:summary:Demo-Tab) returns a crisp summary with a 📄 Xem thêm (/read) button.
+# Tapping 📝 Tóm tắt (act:summary:Demo-Tab) is refused for herdr-auto panes.
 reset_fake
 cb_sum='{"update_id":329,"callback_query":{"id":"cb-sum","from":{"id":42,"is_bot":false},"message":{"message_id":902,"chat":{"id":42,"type":"private"}},"data":"act:summary:Demo-Tab"}}'
 fixture "$cb_sum"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 out="$(sent_texts)"
-[[ "$out" == *"<b>Demo-Tab · 📝 Tóm tắt</b>"* && "$out" == *"ep015 render in progress"* && "$out" != *"Baked for 25s"* ]] || { echo "$out" >&2; fail; }
-jq -se 'any(.[]; .method == "sendMessage" and .body.reply_markup.inline_keyboard[0][1].callback_data == "act:read:Demo-Tab")' "$calls" >/dev/null || { cat "$calls" >&2; fail; }
+[[ "$out" == *"/summary is only available for panes started by squad-devkit."* ]] || { echo "$out" >&2; fail; }
+[[ "$out" != *"ep015 render in progress"* ]] || { echo "$out" >&2; fail; }
 
 # Unpaired: run refuses.
 rm -f "$SQUAD_DEVKIT_TELEGRAM_CONFIG"

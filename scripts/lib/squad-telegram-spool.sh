@@ -26,6 +26,16 @@ tg_configured() {
   return 0
 }
 
+# True when TELEGRAM_PUSH_CONTENT=1 in the config: send transcripts/screens as
+# well as the metadata line. Off by default, parsed like tg_configured (never sourced).
+tg_push_content() {
+  local file value
+  file="$(tg_config_file)"
+  [[ -f "$file" ]] || return 1
+  value="$(sed -nE 's/^(export[[:space:]]+)?TELEGRAM_PUSH_CONTENT=//p' "$file" 2>/dev/null | tail -n 1 | tr -d "\"'")"
+  [[ "$value" == 1 ]]
+}
+
 _tg_lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # tg_workspace_excluded PATH: true when PATH is, or is inside, a path prefix
@@ -90,6 +100,33 @@ tg_sanitize() {
       | if length > $max then .[0:$max] + "…" else . end'
 }
 
+# Prints TEXT with secrets and personal data replaced by [REDACTED:<kind>].
+# Runs before anything is spooled or sent: Telegram stores every message.
+tg_redact() {
+  printf '%s' "${1:-}" | squad_jq -Rrs '
+    gsub("(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"; "[REDACTED:private-key]")
+    | gsub("(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*$"; "[REDACTED:private-key]")
+    | gsub("\\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b"; "[REDACTED:telegram-token]")
+    | gsub("sk-ant-[A-Za-z0-9_-]{10,}"; "[REDACTED:api-key]")
+    | gsub("sk-[A-Za-z0-9_-]{16,}"; "[REDACTED:api-key]")
+    | gsub("gh[pousr]_[A-Za-z0-9]{20,}"; "[REDACTED:git-token]")
+    | gsub("github_pat_[A-Za-z0-9_]{20,}"; "[REDACTED:git-token]")
+    | gsub("glpat-[A-Za-z0-9_-]{20,}"; "[REDACTED:git-token]")
+    | gsub("xox[baprs]-[A-Za-z0-9-]{10,}"; "[REDACTED:slack-token]")
+    | gsub("AKIA[0-9A-Z]{16}"; "[REDACTED:aws-key]")
+    | gsub("AIza[0-9A-Za-z_-]{35}"; "[REDACTED:google-key]")
+    | gsub("eyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}"; "[REDACTED:jwt]")
+    | gsub("(?i)(?<scheme>Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]{8,}"; "\(.scheme) [REDACTED:auth]")
+    | gsub("(?i)(?<k>password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|session[_-]?id)(?<kq>[\"\u0027]?)(?<sep>\\s*[:=]\\s*)(?<q>[\"\u0027]?)(?!(?i:Bearer|Basic)\\b)(?!\\[REDACTED:)(?<v>[^\\s\"\u0027]{4,})"; "\(.k)\(.kq)\(.sep)\(.q)[REDACTED:secret]")
+    | if test("(?i)\\b(mysql|mysqldump|mariadb|mysqladmin)\\b") then
+        gsub("(?<=\\s-p)(?<q>[\"\u0027]?)(?<v>[^\\s\"\u0027]+)"; "\(.q)[REDACTED:secret]")
+      else . end
+    | gsub("://[^/\\s:@]+:[^/\\s@]+@"; "://[REDACTED:credentials]@")
+    | gsub("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"; "[REDACTED:email]")
+    | gsub("(?<![0-9])(\\+84|84|0)(3|5|7|8|9)[0-9]{8}(?![0-9])"; "[REDACTED:phone]")
+    | gsub("(?<![0-9A-Za-z_-])[0-9]{12}(?![0-9A-Za-z_-])"; "[REDACTED:id-number]")'
+}
+
 _tg_spool_seq=0
 
 # tg_spool_put LABEL KIND TEXT: queue one message for the daemon. Files are
@@ -99,8 +136,10 @@ tg_spool_put() {
   local label="${1:-}" kind="${2:-}" text="${3:-}" pane_id="${HERDR_PANE_ID:-}" dir name tmp target files
   case "$kind" in reply | waiting | worker) ;; *) return 1 ;; esac
   label="$(tg_sanitize "$label" 200)"
+  label="$(tg_redact "$label")"
   label="${label//$'\n'/ }"
   text="$(tg_sanitize "$text")"
+  text="$(tg_redact "$text")"
   [[ -n "$text" ]] || return 0
   dir="$(tg_state_dir)/outbox"
   _tg_spool_seq=$((_tg_spool_seq + 1))

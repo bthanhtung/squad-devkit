@@ -125,6 +125,16 @@ if [[ "$client" == claude ]] && squad_has_jq; then
     settings="$(squad_jq -c --arg stop "$stop_command" --arg notification "$notification_command" \
       '.hooks.Stop = [{hooks: [{type: "command", command: $stop, timeout: 10}]}]
        | .hooks.Notification = [{hooks: [{type: "command", command: $notification, timeout: 10}]}]' <<<"$settings")"
+    guard_enabled=1
+    tg_cfg_file="$(tg_config_file)"
+    if [[ -f "$tg_cfg_file" ]] && grep -Eq "^(export[[:space:]]+)?TELEGRAM_GUARD=[\"']?0[\"']?$" "$tg_cfg_file" 2>/dev/null; then
+      guard_enabled=0
+    fi
+    if [[ "$guard_enabled" == 1 ]]; then
+      tg_guard_command="$(shell_join "$lib_dir/squad-telegram-guard.sh")"
+      settings="$(squad_jq -c --arg guard "$tg_guard_command" \
+        '.hooks.PreToolUse += [{matcher: "*", hooks: [{type: "command", command: $guard, timeout: 10}]}]' <<<"$settings")"
+    fi
   fi
   if [[ "${SQUAD_DEVKIT_STATUSLINE:-1}" != 0 ]]; then
     savings_command="$(shell_join "$lib_dir/../squad-worker-monitor.sh" --savings "$PWD")"
