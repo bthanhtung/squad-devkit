@@ -1069,7 +1069,7 @@ $(printf '%s' "$worker_catalog" | squad_jq -r '
       | if .effort != null then "\(.tier)=\(.candidate) (effort \(.effort))" else "\(.tier)=\(.candidate)" end]
   | if length == 0 then "\($engine): CLI default only" else "\($engine): " + join(", ") end')
 Scout worker (read-only, no --plan needed): $scout_guidance
-In Claude Code, start workers with run_in_background: true; you are notified when each one exits. In other CLIs, start each worker as a detached job (squad-worker ... >.squad/workers/<id>.out 2>&1 &); each worker messages you when it finishes, so wait with one command, squad receive <your manager ID> --wait --timeout 900, instead of polling or sleeping."
+In Claude Code, start workers with run_in_background: true; you are notified when each one exits. In Codex, a bare trailing & or nohup job can die when the exec tool returns. Use the complete Python heredoc in .squad/roles/manager-devkit.md, replacing its placeholders and setting worker to this exact executable path: $worker_command. Its start_new_session=True keeps the launcher alive while it opens and waits for the live monitor. If Python detachment is unavailable, keep the worker command alive in the exec tool's ongoing session with a short initial yield; keep the manager inbox listener independent. In other CLIs, start each worker as a detached job (squad-worker ... >.squad/workers/<id>.out 2>&1 &). Each worker messages you when it finishes, so wait with one command, squad receive <your manager ID> --wait --timeout 900, instead of polling or sleeping."
   fi
   if [[ -n "${SQUAD_DEVKIT_ROUTER_URL:-}" ]]; then
     worker_line+=$'\n'"squad-route is configured: $script_dir/squad-route.sh \"<redacted digest>\""

@@ -76,10 +76,21 @@ launch() {
 }
 
 # Control: a dry run prints the plan and changes nothing.
-"$repo_root/scripts/squad-devkit.sh" "$project_directory" --here --no-prompt --dry-run >"$temp_directory/dry-run" 2>&1
+"$repo_root/scripts/squad-devkit.sh" "$project_directory" --here --no-prompt --manager codex --dry-run >"$temp_directory/dry-run" 2>&1
 grep -q '^manager: ' "$temp_directory/dry-run" || fail
+grep -qF 'Use the complete Python heredoc in .squad/roles/manager-devkit.md' "$temp_directory/dry-run" || fail
+grep -qF 'start_new_session=True keeps the launcher alive while it opens and waits for the live monitor' "$temp_directory/dry-run" || fail
+grep -qF "worker to this exact executable path: $repo_root/scripts/squad-worker.sh" "$temp_directory/dry-run" || fail
+grep -qF 'import subprocess' "$repo_root/templates/devkit/manager-devkit.md" || fail
+grep -qF '"--manager", "MANAGER_ID"' "$repo_root/templates/devkit/manager-devkit.md" || fail
+grep -qF '"--engine", "codex"' "$repo_root/templates/devkit/manager-devkit.md" || fail
+grep -qF '"--model-tier", "balanced"' "$repo_root/templates/devkit/manager-devkit.md" || fail
+grep -qF '"--role", "dev"' "$repo_root/templates/devkit/manager-devkit.md" || fail
+grep -qF '"--plan", plan' "$repo_root/templates/devkit/manager-devkit.md" || fail
+grep -qF '"--brief-file", brief' "$repo_root/templates/devkit/manager-devkit.md" || fail
+grep -qF 'stderr=subprocess.STDOUT, start_new_session=True' "$repo_root/templates/devkit/manager-devkit.md" || fail
 [[ ! -e "$project_directory/.squad" ]] || fail
-pass 'dry run prints the manager command and creates no .squad'
+pass 'Codex dry run names detached role guidance and its runnable Python example without creating .squad'
 
 # Fresh project: prepare_project copies all nine role templates.
 launch
