@@ -1,0 +1,6 @@
+{
+  "name": "squad-deck",
+  "version": "0.5.7",
+  "description": "Squad Deck's dashboard and /deck command run in Claude Code.",
+  "hooks": {}
+}
