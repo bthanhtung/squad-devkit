@@ -3,6 +3,7 @@ set -euo pipefail
 # Fixtures must not inherit the invoking squad session.
 unset SQUAD_DEVKIT_WORKSPACE SQUAD_WORKTREE_WORKSPACE SQUAD_MANAGER_ID SQUAD_DEVKIT_YOLO HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE HERDR_ENV HERDR_PANE_ID
 unset CODEX_HOME CLAUDE_CONFIG_DIR
+unset SQUAD_DEVKIT_ORCA_TERMINAL ORCA_PANE_KEY ORCA_CLI_COMMAND ORCA_DEV_REPO_ROOT TMUX TMUX_PANE
 # Name the failing command, so CI logs show where a test stopped.
 trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
@@ -202,6 +203,18 @@ chmod +x "$test_bin/codex"
 [[ "$(sed -n '2p' "$MANAGER_TEST_LOG")" == "codex-arg:developer_instructions='''Line one for manager." ]] || fail
 grep -qx 'Say "hi".' "$MANAGER_TEST_LOG"
 grep -qx 'codex-arg:check prod logs' "$MANAGER_TEST_LOG"
+if grep -q 'shell_environment_policy.set' "$MANAGER_TEST_LOG"; then fail; fi
+# The overrides keep pane routing available to Codex shells with core inheritance.
+: >"$MANAGER_TEST_LOG"
+SQUAD_DEVKIT_ORCA_TERMINAL=term-fixture ORCA_PANE_KEY=tab:leaf ORCA_CLI_COMMAND='/tmp/Orca CLI/orca' \
+  "$wrapper" codex 'Keep the manager pane.'
+grep -Fxq 'codex-arg:shell_environment_policy.set.SQUAD_DEVKIT_ORCA_TERMINAL="term-fixture"' "$MANAGER_TEST_LOG"
+grep -Fxq 'codex-arg:shell_environment_policy.set.ORCA_PANE_KEY="tab:leaf"' "$MANAGER_TEST_LOG"
+grep -Fxq 'codex-arg:shell_environment_policy.set.ORCA_CLI_COMMAND="/tmp/Orca CLI/orca"' "$MANAGER_TEST_LOG"
+: >"$MANAGER_TEST_LOG"
+TMUX='/tmp/tmux socket,42,0' TMUX_PANE=%3 "$wrapper" codex 'Keep the tmux pane.'
+grep -Fxq 'codex-arg:shell_environment_policy.set.TMUX="/tmp/tmux socket,42,0"' "$MANAGER_TEST_LOG"
+grep -Fxq 'codex-arg:shell_environment_policy.set.TMUX_PANE="%3"' "$MANAGER_TEST_LOG"
 # A Claude Code usage limit hands the session to the fallback manager (codex).
 cat >"$temp_directory/transcript.jsonl" <<'EOF'
 {"type":"user","message":{"role":"user","content":"check prod logs for 26/10"}}

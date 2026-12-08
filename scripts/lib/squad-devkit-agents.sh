@@ -145,6 +145,16 @@ manager_start_command() {
     codex)
       # The value is a TOML literal string, which cannot contain three quotes.
       arguments+=(-c "developer_instructions=$literal_quotes${instructions//$literal_quotes/"' ' '"}$literal_quotes")
+      # A restricted shell environment can drop the terminal handles workers
+      # use to open a monitor beside the manager.
+      local route_env route_value
+      for route_env in SQUAD_DEVKIT_ORCA_TERMINAL ORCA_PANE_KEY ORCA_CLI_COMMAND ORCA_DEV_REPO_ROOT TMUX TMUX_PANE; do
+        route_value="${!route_env:-}"
+        [[ -n "$route_value" ]] || continue
+        # JSON string quoting is also valid TOML for terminal handles and paths.
+        route_value="$(squad_jq -n --arg value "$route_value" '$value')" || return 1
+        arguments+=(-c "shell_environment_policy.set.$route_env=$route_value")
+      done
       ;;
     *)
       message="$instructions${message:+$'\n\n'"The human's request: $message"}"
