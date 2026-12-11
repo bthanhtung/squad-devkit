@@ -12,7 +12,17 @@ learn_init() {
     root="$(cd "$common/.." && pwd -P)" || return 1
   fi
   learn_root="$root"
-  config="${SQUAD_DEVKIT_CONFIG:-$HOME/.config/squad-devkit}"
+  if [[ -n "${SQUAD_DEVKIT_CONFIG_DIR:-}" ]]; then
+    config="$SQUAD_DEVKIT_CONFIG_DIR"
+  elif [[ -n "${SQUAD_DEVKIT_CONFIG:-}" ]]; then
+    if [[ -d "$SQUAD_DEVKIT_CONFIG" ]]; then
+      config="$SQUAD_DEVKIT_CONFIG"
+    else
+      config="$(dirname "$SQUAD_DEVKIT_CONFIG")"
+    fi
+  else
+    config="${XDG_CONFIG_HOME:-$HOME/.config}/squad-devkit"
+  fi
   mkdir -p "$config/knowledge" || return 1
   config="$(cd "$config/knowledge" && pwd -P)"
   case "$config/" in "$root/"*) echo 'Knowledge store must be outside the project and worktrees' >&2; return 1 ;; esac

@@ -9,7 +9,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d /tmp/squad-learn.XXXXXX)"
 trap 'rc=$?; if (( rc != 0 )) && [[ -f "$tmp/err" ]]; then cat "$tmp/err" >&2; for log in .squad/workers/safe-*.log .squad/workers/safe-*.status; do [[ ! -f "$log" ]] || cat "$log" >&2; done; fi; rm -rf "$tmp"' EXIT
 export SQUAD_LEARN_LOCK_TIMEOUT=1
-export HOME="$tmp/home" SQUAD_DEVKIT_CONFIG="$tmp/config"
+export HOME="$tmp/home" SQUAD_DEVKIT_CONFIG="$tmp/config/config"
 mkdir -p "$HOME" "$tmp/project"
 cd "$tmp/project"
 git init -q
@@ -38,7 +38,8 @@ PY
 # shellcheck source=../scripts/squad-learn.sh
 source "$learn"
 learn_init "$PWD"
-[[ "$learn_store" != "$PWD"/* && "$learn_store" == "$(cd "$SQUAD_DEVKIT_CONFIG" && pwd -P)"/* ]]
+[[ ! -d "$SQUAD_DEVKIT_CONFIG" ]]
+[[ "$learn_store" != "$PWD"/* && "$learn_store" == "$(cd "$(dirname "$SQUAD_DEVKIT_CONFIG")" && pwd -P)"/knowledge/* ]]
 id="$(printf '%s\n' '```' '$(touch SHOULD-NOT-EXIST)' '---' 'paths: $(touch ALSO-NOT)' | "$learn" propose --title '$(false)' --paths 'scripts/*')"
 pty_run "$learn" approve "$id" >"$tmp/approval"
 [[ -f "$learn_store/INDEX" ]]

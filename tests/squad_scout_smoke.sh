@@ -20,7 +20,7 @@ pass() {
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/squad-scout-smoke.XXXXXX")" && pwd -P)"
-trap 'rm -rf "$tmp"' EXIT
+trap '[[ ! -s "$tmp/herdr.pids" ]] || xargs kill <"$tmp/herdr.pids" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 unset TMUX TMUX_PANE SQUAD_DEVKIT_GHOSTTY_TERMINAL SQUAD_MANAGER_ID SQUAD_DEVKIT_WORKSPACE \
   SQUAD_WORKTREE_WORKSPACE SQUAD_DEVKIT_BACKEND SQUAD_DEVKIT_MANAGER SQUAD_DEVKIT_WORKERS \
@@ -84,14 +84,16 @@ cat >"$tmp/bin/herdr" <<'EOF'
 if [[ "${1:-} ${2:-}" == 'pane split' ]]; then
   printf '{"result":{"pane":{"pane_id":"w1:p2","focused":false}}}\n'
 elif [[ "${1:-} ${2:-}" == 'pane run' ]]; then
-  # Do not run the pane command: it ends by closing its pane with `herdr`, and a
-  # background job outliving this test would resolve that against a real herdr.
-  :
+  # The pane script closes its pane with `herdr` when the monitor ends; track the
+  # job so the test can stop it before the fake herdr directory goes away.
+  bash -c "$4" >/dev/null 2>&1 &
+  printf '%s\n' "$!" >>"$WORKER_HERDR_PIDS"
 fi
 EOF
 chmod +x "$tmp/bin/"*
 
 export PATH="$repo_root/target/debug:$tmp/bin:$PATH"
+export WORKER_HERDR_PIDS="$tmp/herdr.pids"
 export HERDR_ENV=1 HERDR_PANE_ID=w1:pM SQUAD_WORKER_PANE_HOLD=0 SQUAD_WORKER_VIEW=panes
 
 worker="$repo_root/scripts/squad-worker.sh"
