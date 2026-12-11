@@ -10,6 +10,12 @@ fail() {
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 guard="$repo_root/scripts/lib/squad-telegram-guard.sh"
 
+# Pin the config file so the host's telegram.env cannot change the outcome.
+cfg_dir="$(mktemp -d)"
+trap 'rm -rf "$cfg_dir"' EXIT
+export SQUAD_DEVKIT_TELEGRAM_CONFIG="$cfg_dir/telegram.env"
+printf 'TELEGRAM_GUARD=1\n' >"$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+
 # Asserts that the guard denies the given stdin JSON.
 assert_deny() {
   local name="$1" input="$2"
@@ -27,6 +33,24 @@ assert_allow() {
   out="$(printf '%s' "$input" | "$guard" 2>/dev/null)" || status=$?
   [[ "$status" == 0 ]] || { echo "[$name] non-zero exit: $status" >&2; fail; }
   [[ -z "$out" ]] || { echo "[$name] expected allow, got: $out" >&2; fail; }
+}
+
+# Asserts allow/deny against a specific config file (missing path = guard on).
+assert_allow_with_config() {
+  local name="$1" cfg="$2" input="$3"
+  local out="" status=0
+  out="$(printf '%s' "$input" | SQUAD_DEVKIT_TELEGRAM_CONFIG="$cfg" "$guard" 2>/dev/null)" || status=$?
+  [[ "$status" == 0 ]] || { echo "[$name] non-zero exit: $status" >&2; fail; }
+  [[ -z "$out" ]] || { echo "[$name] expected allow, got: $out" >&2; fail; }
+}
+
+assert_deny_with_config() {
+  local name="$1" cfg="$2" input="$3"
+  local out="" status=0
+  out="$(printf '%s' "$input" | SQUAD_DEVKIT_TELEGRAM_CONFIG="$cfg" "$guard" 2>/dev/null)" || status=$?
+  [[ "$status" == 0 ]] || { echo "[$name] non-zero exit: $status" >&2; fail; }
+  [[ -n "$out" ]] || { echo "[$name] expected deny output, got nothing" >&2; fail; }
+  printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 || { echo "[$name] bad deny JSON: $out" >&2; fail; }
 }
 
 # Bash destructive / privileged
@@ -218,6 +242,29 @@ assert_deny "MCP stop" \
   '{"tool_name":"mcp__service__stop_instance","tool_input":{}}'
 assert_deny "MCP manage" \
   '{"tool_name":"mcp__service__manage_policy","tool_input":{}}'
+
+# TELEGRAM_GUARD honoured on every call: =0 allows, anything else keeps the guard.
+printf 'TELEGRAM_GUARD=0\n' >"$cfg_dir/guard-off.env"
+assert_allow_with_config "guard off allows rm -rf" "$cfg_dir/guard-off.env" \
+  '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}'
+printf 'export TELEGRAM_GUARD="0"\n' >"$cfg_dir/guard-off-export.env"
+assert_allow_with_config "guard off exported quoted" "$cfg_dir/guard-off-export.env" \
+  '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}'
+printf 'TELEGRAM_GUARD=1\n' >"$cfg_dir/guard-on.env"
+assert_deny_with_config "guard on denies rm -rf" "$cfg_dir/guard-on.env" \
+  '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}'
+assert_deny_with_config "missing config denies rm -rf" "$cfg_dir/missing.env" \
+  '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}'
+printf 'TELEGRAM_GUARD=maybe\n' >"$cfg_dir/guard-garbage-value.env"
+assert_deny_with_config "garbage value denies rm -rf" "$cfg_dir/guard-garbage-value.env" \
+  '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}'
+sentinel="$cfg_dir/executed"
+printf 'TELEGRAM_GUARD=0; touch %s\n' "$sentinel" >"$cfg_dir/guard-garbage.env"
+assert_deny_with_config "garbage config line denies rm -rf" "$cfg_dir/guard-garbage.env" \
+  '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}'
+[[ ! -e "$sentinel" ]] || { echo "[guard config] config file was executed" >&2; fail; }
+assert_deny_with_config "guard on blocks telegram.env edit" "$cfg_dir/guard-on.env" \
+  '{"tool_name":"Edit","tool_input":{"file_path":"~/.config/squad-devkit/telegram.env"}}'
 
 # Invalid JSON is denied.
 assert_deny "invalid json" 'not json'
