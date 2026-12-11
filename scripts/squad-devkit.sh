@@ -18,6 +18,7 @@ source "$script_dir/lib/squad-panes.sh"
 source "$script_dir/lib/squad-jq.sh"
 # shellcheck source=lib/squad-worker-model.sh
 source "$script_dir/lib/squad-worker-model.sh"
+source "$script_dir/lib/squad-worker-stats.sh"
 source "$script_dir/lib/squad-tokeneconomizer.sh"
 
 devkit_version="1.0.2"
@@ -62,7 +63,7 @@ Without an objective the manager opens an interactive chat and asks for one firs
   --view MODE   How worker progress is shown: orchestration (one live flow view, default) or panes (one split per worker); or SQUAD_WORKER_VIEW / view= in the config file
   --doctor      Diagnose environment: core tools, manager, worker engines, optional integrations, and multiplexer/panes
   --split-test  With --doctor, open and verify a monitor split
-  --stats       Show run statistics for the last 30 days (--days N)
+  --stats       Show run statistics for the last 30 days (--days N or --since N)
   --eval [RUN]  Score finished worker runs for the last 30 days (--days N)
   --ghostty     Open the manager in a new Ghostty window instead of this terminal
   --tmux        Run the manager in a tmux session; re-running attaches to it
@@ -197,8 +198,8 @@ while (( $# > 0 )); do
     --stats) stats=1 ;;
     --eval) eval_runs=1 ;;
     --split-test) split_test=1 ;;
-    --days)
-      if (( $# < 2 )) || [[ ! "$2" =~ ^[0-9]+$ ]] || (( ${#2} > 5 )); then echo "Invalid --days value" >&2; exit 2; fi
+    --days|--since)
+      if (( $# < 2 )) || [[ ! "$2" =~ ^[0-9]+$ ]] || (( ${#2} > 5 )); then echo "Invalid $1 value" >&2; exit 2; fi
       stats_days="$2"; shift ;;
     --doctor) doctor=1; reload_passthrough_args+=("$1") ;;
     --update) devkit_action=update ;;
@@ -855,14 +856,7 @@ if (( eval_runs )); then
 fi
 if (( stats )); then
   cutoff=$(( $(date +%s) - 10#$stats_days * 86400 ))
-  stats_workspace="${SQUAD_DEVKIT_PROJECT_ROOT:-}"
-  if [[ -z "$stats_workspace" ]]; then
-    stats_workspace="$PWD"
-    while [[ "$stats_workspace" != / && ! -d "$stats_workspace/.squad" ]]; do
-      stats_workspace="$(dirname "$stats_workspace")"
-    done
-    [[ -d "$stats_workspace/.squad" ]] || stats_workspace="$PWD"
-  fi
+  stats_workspace="$(worker_stats_workspace "${SQUAD_DEVKIT_PROJECT_ROOT:-$PWD}")"
   status_files=()
   for status_file in "$stats_workspace"/.squad/workers/*.status; do
     [[ -f "$status_file" ]] && status_files+=("$status_file")
@@ -888,6 +882,8 @@ if (( stats )); then
       if (v["finished"] ~ /^[0-9]+$/ && v["finished"]+0 >= v["started"]+0) { seconds[k]+=v["finished"]-v["started"]; durations[k]++ }
     }
   ' "${status_files[@]}"
+  printf '\n'
+  worker_stats_report "$stats_workspace" "$stats_days"
   exit 0
 fi
 

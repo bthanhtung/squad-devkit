@@ -363,6 +363,7 @@ Claude researcher workers also get `WebSearch` and `WebFetch`, pre-approved thro
 | `--budget-tokens N` | Token budget cap for sub-manager branch (default 600000) |
 | `--max-children N` | Maximum children for a sub-manager (1–6, default 3) |
 | `--tree` | Show worker hierarchy and branch token totals (`--json` for JSON) |
+| `--stats [--since DAYS]` | Show per engine/model outcomes, cost and the top failure reasons from finished runs in this workspace |
 | `--loop N` | Retry failed verification gates up to N times (1–5); requires `--verify` or at least one `--gate` |
 | `--gate NAME=CMD` | Add a named acceptance command; repeatable |
 | `--expect-file PATH` | Require a changed artifact; repeatable |
@@ -434,7 +435,8 @@ unknown cost is not recorded as zero. Configure model prices in
 `.squad/prices.json` using `templates/devkit/prices.json.example` as a guide.
 Prices are USD per million tokens, with `input`, `cached_input`, and `output`
 rated separately. `squad-devkit --stats` includes a Cost column and counts
-unknown runs explicitly.
+unknown runs explicitly; its per engine/model table and `squad-worker --stats`
+do the same per row.
 `squad task list` shows every task with its summary. A worker that fails, runs
 past its time limit, or produces no output for `SQUAD_WORKER_STALL` minutes
 (default 10) is stopped, tells the manager what happened, and exits non-zero,
@@ -740,7 +742,7 @@ exceeds `SQUAD_DEVKIT_MAX_MB` (default 200). Running workers, plans, and reports
 outside `.squad/workers` are never removed. `squad-devkit --clean` prunes on
 demand, and `squad-devkit --clean-all` removes every finished run, including its live and verification log sidecars. Successful merge and discard actions are recorded in the run status. Worktree reports include the base, diff command and change counts, plus scope results when ownership was specified.
 
-`squad-devkit --stats [--days N]` summarizes runs by engine and tier (default 30 days), including first-pass rate, rounds, tokens and duration. It uses `SQUAD_DEVKIT_PROJECT_ROOT` if set; otherwise it searches upward for the nearest `.squad` workspace, falling back to the current directory. `squad-devkit --doctor --split-test` also opens and verifies a monitor split.
+`squad-devkit --stats [--days N|--since N]` summarizes runs by engine and tier (default 30 days), including first-pass rate, rounds, tokens and duration. Below that table it prints per engine/model outcomes: runs, completed, partial, failed and stopped counts, success rate, median duration in minutes, and the recorded cost (runs with unknown cost are counted, not assumed free). It ends with the five most common failure reasons; digits are normalised, so `timed out after 45m` and `timed out after 5m` group together. A running worker has no outcome yet and is not counted. `squad-worker --stats [--since DAYS]` prints the same per engine/model table and failure digest for the current workspace, without the engine/tier table. Both resolve the workspace from `SQUAD_DEVKIT_PROJECT_ROOT` if set; otherwise they search upward for the nearest `.squad` workspace, falling back to the current directory. `squad-devkit --doctor --split-test` also opens and verifies a monitor split.
 
 ## Telegram remote
 

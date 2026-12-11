@@ -179,7 +179,7 @@ out="$("$root/scripts/squad-devkit.sh" --stats)"
 awk '$1=="codex" && $2=="balanced" { found=($3==2 && $4=="100.0%" && $5=="2.00" && $6==170 && $7=="15.0s") } END { exit !found }' <<<"$out" || fail
 awk '$1=="claude" && $2=="-" { found=($3==1 && $4=="0.0%" && $5=="1.00" && $6==35 && $7=="4.0s") } END { exit !found }' <<<"$out" || fail
 awk '$1=="opencode" && $2=="fast" { found=($4=="-") } END { exit !found }' <<<"$out" || fail
-[[ "$(printf '%s\n' "$out" | awk 'NR>1 {print $1, $2}')" == "$(printf '%s\n' "$out" | awk 'NR>1 {print $1, $2}' | sort)" ]] || fail
+[[ "$(printf '%s\n' "$out" | awk 'NF == 0 { exit } { print }' | awk 'NR>1 {print $1, $2}')" == "$(printf '%s\n' "$out" | awk 'NF == 0 { exit } { print }' | awk 'NR>1 {print $1, $2}' | sort)" ]] || fail
 mkdir -p nested/child
 out="$(cd nested/child && "$root/scripts/squad-devkit.sh" --stats)"
 awk '$1=="codex" && $2=="balanced" { found=1 } END { exit !found }' <<<"$out" || fail
