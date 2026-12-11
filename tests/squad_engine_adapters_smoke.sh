@@ -2,6 +2,10 @@
 # Engine adapter protocol (scripts/lib/squad-engine.sh, scripts/lib/engines/*.sh)
 # and engine-specific monitor parsing. Runs under the system Bash 3.2 on macOS.
 set -euo pipefail
+# Never reach a real terminal from a test.
+unset SQUAD_DEVKIT_GHOSTTY_TERMINAL GHOSTTY_SURFACE_ID WEZTERM_PANE KITTY_WINDOW_ID ZELLIJ TMUX TMUX_PANE \
+  HERDR_PANE_ID HERDR_ENV ITERM_SESSION_ID ORCA_PANE_KEY SQUAD_DEVKIT_ORCA_TERMINAL
+export SQUAD_DEVKIT_NOTIFY=0
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"

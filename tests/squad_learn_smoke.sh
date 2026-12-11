@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2154 # Shared learn functions initialize their output globals.
 set -euo pipefail
+# Never reach a real terminal from a test.
+unset SQUAD_DEVKIT_GHOSTTY_TERMINAL GHOSTTY_SURFACE_ID WEZTERM_PANE KITTY_WINDOW_ID ZELLIJ TMUX TMUX_PANE \
+  HERDR_PANE_ID HERDR_ENV ITERM_SESSION_ID ORCA_PANE_KEY SQUAD_DEVKIT_ORCA_TERMINAL
+export SQUAD_DEVKIT_NOTIFY=0
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d /tmp/squad-learn.XXXXXX)"
 trap 'rc=$?; if (( rc != 0 )) && [[ -f "$tmp/err" ]]; then cat "$tmp/err" >&2; for log in .squad/workers/safe-*.log .squad/workers/safe-*.status; do [[ ! -f "$log" ]] || cat "$log" >&2; done; fi; rm -rf "$tmp"' EXIT

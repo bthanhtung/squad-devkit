@@ -123,6 +123,8 @@ releases.
 - OpenCode workers run in JSON mode: their token usage is recorded and the
   monitor shows their tool calls; the savings label now separates cache reads
   from fresh tokens, e.g. `saved 1.2M tok (+3.4M cache)`.
+- Monitor pane layout: `SQUAD_WORKER_MAX_PANES` (default 4) caps the live panes per manager and `SQUAD_WORKER_PANE_MIN_ROWS` (default 8) refuses a split that would leave a pane smaller than that, with the reason printed instead of a dashboard window. The first Herdr monitor keeps 60% of the tab for the manager (`pane split --ratio` is the original pane's share), later monitors stack inside the monitor column only, and Herdr, WezTerm and Kitty panes close themselves when their monitor exits.
+- Finished monitor panes close after `SQUAD_WORKER_PANE_LINGER` seconds (default 15; any key closes during the countdown, `0` closes at once, `-1` waits for Enter); `SQUAD_WORKER_PANE_HOLD` is the older name. The status and countdown lines are cut to the pane width, and the default pane width is 80 columns.
 
 ### Changed
 - The sensitive-patch doc skip is narrowed to `*.md`, `*.mdx` and `*.rst`;

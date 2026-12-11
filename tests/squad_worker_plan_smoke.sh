@@ -6,6 +6,9 @@ unset HC_TERMINAL_ID SQUAD_DEVKIT_WORKSPACE SQUAD_WORKTREE_WORKSPACE SQUAD_MANAG
   SQUAD_WORKER_REQUIRE_PLAN
 unset TMUX TMUX_PANE SQUAD_DEVKIT_GHOSTTY_TERMINAL HERDR_PANE_ID HERDR_ENV HERDR_SOCKET_PATH \
   WEZTERM_PANE KITTY_WINDOW_ID ITERM_SESSION_ID ZELLIJ ZELLIJ_SESSION_NAME DISPLAY WAYLAND_DISPLAY
+# Panes are required in manager context and the fake herdr below stands in for them.
+unset SQUAD_WORKER_PANES
+export SQUAD_DEVKIT_NOTIFY=0
 export TERM_PROGRAM=test-terminal
 trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
@@ -16,7 +19,7 @@ fail() {
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/squad-worker-plan.XXXXXX")" && pwd -P)"
-trap 'rm -rf "$tmp"' EXIT
+trap '[[ ! -s "$tmp/herdr.pids" ]] || xargs kill <"$tmp/herdr.pids" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"
 export XDG_CONFIG_HOME="$HOME/.config"
 mkdir -p "$HOME" "$tmp/bin"
@@ -176,11 +179,15 @@ printf '%s\n' "$*" >>"$WORKER_HERDR_LOG"
 if [[ "$1 $2" == 'pane split' ]]; then
   printf '{"result":{"pane":{"pane_id":"w1:p%s","focused":false}}}\n' "$(grep -c '^pane split' "$WORKER_HERDR_LOG")"
 elif [[ "$1 $2" == 'pane run' ]]; then
+  # The pane script closes its pane with `herdr` when the monitor ends; track the
+  # job so the test can stop it before the fake herdr directory goes away.
   bash -c "$4" >/dev/null 2>&1 &
+  printf '%s\n' "$!" >>"$WORKER_HERDR_PIDS"
 fi
 EOF
 chmod +x "$tmp/bin/herdr"
 export WORKER_HERDR_LOG="$tmp/herdr"
+export WORKER_HERDR_PIDS="$tmp/herdr.pids"
 # Pin the classic view: the fake herdr runs monitors without a TTY.
 export HERDR_ENV=1 HERDR_PANE_ID=w1:pM SQUAD_WORKER_PANE_HOLD=0 SQUAD_WORKER_VIEW=panes
 worker="$repo_root/scripts/squad-worker.sh"
@@ -282,7 +289,9 @@ for source in --brief --brief-file; do
   expect_exit 2 'mutually exclusive' "$worker" rejected --engine grok --worktree --plan .squad/plans/tasks.md --task task-1 "$source" x
   expect_exit 2 'Missing value' "$worker" rejected --engine grok --worktree --plan .squad/plans/tasks.md --task task-1 "$source" ''
 done
-[[ ! -s "$WORKER_TEST_LOG" && ! -s "$WORKER_HERDR_LOG" ]] || fail 'invalid task launched engine/pane'
+# Closed panes are fine; invalid input must not open one.
+[[ ! -s "$WORKER_TEST_LOG" ]] || fail 'invalid task launched engine'
+! grep -q '^pane \(split\|run\)' "$WORKER_HERDR_LOG" || fail 'invalid task launched pane'
 [[ ! -d .squad/worktrees/rejected ]] || fail 'invalid task created worktree'
 
 # --- 3. status, report and brief record the plan -----------------------------------------------------

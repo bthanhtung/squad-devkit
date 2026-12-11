@@ -3,9 +3,13 @@
 # with NO_COLOR, no escapes at all with TERM=dumb, and only ASCII when the
 # locale is not UTF-8. Runs the monitor with /bin/bash (3.2 on macOS).
 set -euo pipefail
+# Never reach a real terminal from a test.
+unset SQUAD_DEVKIT_GHOSTTY_TERMINAL GHOSTTY_SURFACE_ID WEZTERM_PANE KITTY_WINDOW_ID ZELLIJ TMUX TMUX_PANE \
+  HERDR_PANE_ID HERDR_ENV ITERM_SESSION_ID
+export SQUAD_WORKER_PANES=0 SQUAD_DEVKIT_NOTIFY=0
 unset SQUAD_WORKER_VIEW SQUAD_DEVKIT_ORCA_TERMINAL SQUAD_DEVKIT_GHOSTTY_TERMINAL SQUAD_MANAGER_ID SQUAD_AGENT_ID \
   SQUAD_DEVKIT_WORKSPACE SQUAD_WORKTREE_WORKSPACE SQUAD_DEVKIT_SESSION_START SQUAD_ASCII NO_COLOR \
-  SQUAD_ORCA_CLOSE_ON_EXIT SQUAD_WORKER_MONITOR_READY
+  SQUAD_ORCA_CLOSE_ON_EXIT SQUAD_WORKER_MONITOR_READY SQUAD_WORKER_PANE_LINGER
 root="$(cd "$(dirname "$0")/.." && pwd)"
 monitor="$root/scripts/squad-worker-monitor.sh"
 command -v python3 >/dev/null 2>&1 || { echo 'SKIP: python3 is needed to measure display width'; exit 0; }
@@ -199,4 +203,60 @@ frame="$(LANG="$utf8_locale" LC_ALL="$utf8_locale" COLUMNS=45 SQUAD_RUST_DISABLE
 frame="$(LANG=C LC_ALL=C COLUMNS=120 /bin/bash "$monitor" "$status" --once)"
 [[ "$frame" == *'dev-mon-?'*'| codex (high) | role dev'* && "$frame" == *'v make test'* && "$frame" == *'x false'* ]] || {
   echo 'FAIL: ASCII glyphs' >&2; printf '%s\n' "$frame" >&2; exit 1; }
+
+# Without COLUMNS or a tput that knows the width, the monitor assumes an
+# 80-column pane, and no line is wider than that.
+mkdir -p "$tmp/nott"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$tmp/nott/tput"
+chmod +x "$tmp/nott/tput"
+frame="$(PATH="$tmp/nott:$PATH" env -u COLUMNS TERM=dumb SQUAD_RUST_DISABLE=1 /bin/bash "$monitor" "$status" --once)"
+wide="$(printf '%s\n' "$frame" | python3 -c '
+import sys, unicodedata
+
+def width(text):
+    total = 0
+    for ch in text:
+        if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+            continue
+        total += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return total
+
+for line in sys.stdin.read().splitlines():
+    if width(line) > 79:
+        print(f"{width(line)}: {line}")
+        break
+')"
+[[ -z "$wide" ]] || { echo "FAIL: default pane width is not 80 ($wide)" >&2; exit 1; }
+
+# The linger countdown redraws on one line (\r\033[K, no newline per second,
+# nothing wider than the pane) and ends with the line cleared.
+write_status completed '' 'finished=4000
+exit=0
+'
+countdown_out="$tmp/countdown.out"
+(
+  inner="stty cols 40 rows 40; unset COLUMNS; exec \"\$MONITOR_PATH\" \"\$STATUS_PATH\""
+  if [[ "$(uname -s)" == Darwin ]]; then
+    SQUAD_WORKER_PANE_LINGER=3 TERM=xterm-256color MONITOR_PATH="$monitor" STATUS_PATH="$status" script -q /dev/null bash -c "$inner" </dev/null
+  else
+    SQUAD_WORKER_PANE_LINGER=3 TERM=xterm-256color MONITOR_PATH="$monitor" STATUS_PATH="$status" script -qc "$inner" /dev/null </dev/null
+  fi
+) >"$countdown_out" 2>/dev/null || true
+if grep -q 'Closing in' "$countdown_out"; then
+  python3 - "$countdown_out" <<'PY' || { echo 'FAIL: the countdown must redraw on one line within the pane width' >&2; exit 1; }
+import re, sys
+raw = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+tail = raw[raw.index("Closing in"):]
+if "\n" in tail.rstrip("\r\n").replace("\x1b[K", ""):
+    sys.exit(1)
+if raw.count("\r\x1b[K") < 2:
+    sys.exit(1)
+for part in re.split(r"\r\x1b\[K", tail):
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", part)
+    if len(text) > 39:
+        sys.exit(1)
+PY
+else
+  echo 'SKIP: could not allocate a pty; countdown test not run'
+fi
 echo 'PASS: worker monitor fits every terminal'

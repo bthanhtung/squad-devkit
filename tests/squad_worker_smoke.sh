@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 unset HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE SQUAD_WORKER_PANES SQUAD_WORKER_PANE_HOLD
+# Never reach a real terminal; this test installs its own fake osascript/herdr/tmux.
+unset SQUAD_DEVKIT_GHOSTTY_TERMINAL GHOSTTY_SURFACE_ID WEZTERM_PANE KITTY_WINDOW_ID ZELLIJ TMUX TMUX_PANE \
+  HERDR_PANE_ID HERDR_ENV ITERM_SESSION_ID SQUAD_WORKER_MAX_PANES SQUAD_WORKER_PANE_MIN_ROWS
 # Fixtures must not inherit the invoking squad session.
 unset SQUAD_DEVKIT_ORCA_TERMINAL ORCA_PANE_KEY ORCA_CLI_COMMAND ORCA_DEV_REPO_ROOT
 unset SQUAD_WORKER_VIEW SQUAD_MANAGER_ID SQUAD_AGENT_ID SQUAD_DEVKIT_WORKSPACE SQUAD_WORKTREE_WORKSPACE \
@@ -213,7 +216,7 @@ ccr_call="$(grep '^claude:' "$WORKER_TEST_LOG")"
 [[ "$ccr_call" == *'--tools Read,Edit,Write,Glob,Grep --allowedTools Read,Edit,Write,Glob,Grep --permission-mode acceptEdits'* ]] || fail
 [[ "$ccr_call" == *'## Task '*': Write README'* ]] || fail
 [[ "$ccr_call" == *'--output-format stream-json --verbose'* ]] || fail
-ccr_frame="$("$repo_root/scripts/squad-worker-monitor.sh" "$(ls .squad/workers/doc-1-*.status)" --once)"
+ccr_frame="$(COLUMNS=200 "$repo_root/scripts/squad-worker-monitor.sh" "$(ls .squad/workers/doc-1-*.status)" --once)"
 [[ "$ccr_frame" == *'✓ COMPLETED in '*' · 1 tool call · 0 failed · 1 file changed · 2 turns · tokens in 1,200 · out 80'* ]] || fail
 [[ "$ccr_frame" != *$'\033'* ]] || fail
 [[ "$ccr_frame" == *'→ Write README.md'* ]] || fail
@@ -285,28 +288,103 @@ SQUAD_WORKER_PANES=0 SQUAD_DEVKIT_GHOSTTY_TERMINAL=MANAGER-TERMINAL "$worker" gh
 cat >"$test_bin/herdr" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$WORKER_HERDR_LOG"
-if [[ "$1 $2" == 'pane split' ]]; then
-  if [[ "$3" == gone ]]; then
-    echo '{"error":{"code":"pane_not_found"}}'
-  else
-    printf '{"result":{"pane":{"pane_id":"w1:p%s","focused":false}}}\n' "$(grep -c '^pane split' "$WORKER_HERDR_LOG")"
-  fi
-fi
+panes="$WORKER_HERDR_LOG.panes"
+touch "$panes"
+field() { awk -v id="$1" -v column="$2" '$1 == id { print $column; exit }' "$panes"; }
+case "$1 $2" in
+  'pane list')
+    printf '{"result":{"panes":['
+    separator=''
+    while read -r id rows tab width label; do
+      [[ -n "$id" ]] || continue
+      printf '%s{"pane_id":"%s","label":"%s","tab_id":"%s","rows":%s}' \
+        "$separator" "$id" "$label" "$tab" "$rows"
+      separator=,
+    done <"$panes"
+    printf ']}}\n' ;;
+  'pane split')
+    target="$3"
+    rows="$(field "$target" 2)"
+    tab="$(field "$target" 3)"
+    width="$(field "$target" 4)"
+    if [[ -z "$rows" || "$target" == gone ]]; then
+      echo '{"error":{"code":"pane_not_found"}}'
+      exit 0
+    fi
+    width="${width:-100}"
+    if [[ "$*" == *'--direction down'* ]]; then
+      new_rows=$(( rows / 2 ))
+      new_width="$width"
+      awk -v id="$target" -v rows="$new_rows" \
+        '$1 == id { $2 = $2 - rows; print; next } { print }' "$panes" >"$panes.tmp"
+      mv "$panes.tmp" "$panes"
+    else
+      ratio=0.5
+      if [[ "$*" =~ --ratio[[:space:]]+([0-9.]+) ]]; then ratio="${BASH_REMATCH[1]}"; fi
+      new_rows="$rows"
+      kept="$(awk -v width="$width" -v ratio="$ratio" 'BEGIN { printf "%d", ratio * width + 0.5 }')"
+      new_width=$(( width - kept ))
+      awk -v id="$target" -v width="$kept" \
+        '$1 == id { $4 = width; print; next } { print }' "$panes" >"$panes.tmp"
+      mv "$panes.tmp" "$panes"
+    fi
+    id="w1:p$(grep -c '^pane split' "$WORKER_HERDR_LOG")"
+    printf '%s %s %s %s \n' "$id" "$new_rows" "${tab:-t1}" "$new_width" >>"$panes"
+    printf '{"result":{"pane":{"pane_id":"%s","focused":false}}}\n' "$id" ;;
+  'pane layout')
+    printf '{"result":{"layout":{"area":{"width":100},"panes":['
+    separator=''
+    while read -r id rows tab width label; do
+      [[ -n "$id" ]] || continue
+      printf '%s{"pane_id":"%s","rect":{"width":%s,"height":%s}}' \
+        "$separator" "$id" "${width:-100}" "${rows:-40}"
+      separator=,
+    done <"$panes"
+    printf ']}}}\n' ;;
+  'pane resize')
+    pane='' direction='' amount=''
+    while (( $# > 0 )); do
+      case "$1" in
+        --pane) pane="$2"; shift 2 ;;
+        --direction) direction="$2"; shift 2 ;;
+        --amount) amount="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    width="$(field "$pane" 4)"
+    [[ -n "$width" && -n "$amount" ]] || exit 0
+    delta="$(awk -v amount="$amount" 'BEGIN { printf "%d", amount * 100 + 0.5 }')"
+    if [[ "$direction" == right ]]; then new_width=$(( width - delta )); else new_width=$(( width + delta )); fi
+    awk -v id="$pane" -v width="$new_width" \
+      '$1 == id { $4 = width; print; next } { print }' "$panes" >"$panes.tmp"
+    mv "$panes.tmp" "$panes" ;;
+  'pane rename')
+    label="${*:4}"
+    awk -v id="$3" -v label="$label" \
+      '$1 == id { print $1, $2, $3, $4, label; next } { print }' "$panes" >"$panes.tmp"
+    mv "$panes.tmp" "$panes" ;;
+  'pane close')
+    awk -v id="$3" '$1 != id' "$panes" >"$panes.tmp"
+    mv "$panes.tmp" "$panes" ;;
+esac
 EOF
 chmod +x "$test_bin/herdr"
 export WORKER_HERDR_LOG="$temp_directory/herdr"
+printf 'w1:pM 40 t1 100 manager\n' >"$WORKER_HERDR_LOG.panes"
 HERDR_ENV=1 HERDR_PANE_ID=w1:pM SQUAD_DEVKIT_GHOSTTY_TERMINAL=MANAGER-TERMINAL "$worker" herd-1 --engine codex --brief 'Herdr pane' >/dev/null
 HERDR_ENV=1 HERDR_PANE_ID=w1:pM "$worker" herd-2 --engine codex --brief 'Herdr stacked pane' >/dev/null
-grep -qx "pane split w1:pM --direction right --cwd $PWD --no-focus" "$WORKER_HERDR_LOG"
+grep -qx "pane split w1:pM --direction right --ratio 0.6 --cwd $PWD --no-focus" "$WORKER_HERDR_LOG"
 grep -qx 'pane rename w1:p1 herd-1 · codex' "$WORKER_HERDR_LOG"
-grep -q '^pane run w1:p1 exec .*/\.squad/workers/herd-1-.*\.monitor\.sh$' "$WORKER_HERDR_LOG"
+grep -q '^pane run w1:p1 .*/herd-1-.*\.monitor\.sh; herdr pane close w1:p1' "$WORKER_HERDR_LOG"
 grep -qx "pane split w1:p1 --direction down --cwd $PWD --no-focus" "$WORKER_HERDR_LOG"
 grep -qx 'pane rename w1:p2 herd-2 · codex' "$WORKER_HERDR_LOG"
 [[ ! -e "$WORKER_OSASCRIPT_LOG" ]] || fail
+# A stale previous-pane id is ignored: the largest live monitor is split.
 printf 'gone\n' >.squad/workers/.herdr-w1_pM.last
 HERDR_ENV=1 HERDR_PANE_ID=w1:pM "$worker" herd-3 --engine codex --brief 'Previous pane closed' >/dev/null
-[[ "$(grep -c "^pane split w1:pM --direction right" "$WORKER_HERDR_LOG")" == 2 ]] || fail
-[[ "$(cat .squad/workers/.herdr-w1_pM.last)" == w1:p4 ]] || fail
+[[ "$(grep -c "^pane split w1:pM --direction right" "$WORKER_HERDR_LOG")" == 1 ]] || fail
+grep -qx "pane split w1:p1 --direction down --cwd $PWD --no-focus" "$WORKER_HERDR_LOG"
+[[ "$(cat .squad/workers/.herdr-w1_pM.last)" == w1:p3 ]] || fail
 
 tmux new-session -d -s workers -x 200 -y 50 'sleep 120'
 manager_pane="$(tmux list-panes -t workers -F '#{pane_id}')"
@@ -385,7 +463,7 @@ grep -qx 'tokens_cached=1664' "$oc_status"
 grep -qx 'tokens_out=3' "$oc_status"
 grep -qx 'state=completed' "$oc_status"
 grep -q 'Done. Files: none. Verification: ok.' .squad/workers/oc-1-*.md
-oc_frame="$("$repo_root/scripts/squad-worker-monitor.sh" "$oc_status" --once)"
+oc_frame="$(COLUMNS=200 "$repo_root/scripts/squad-worker-monitor.sh" "$oc_status" --once)"
 [[ "$oc_frame" == *'tokens in 10,752 (cached 1,664) · out 3'* ]] || fail
 [[ "$oc_frame" == *'» Done. Files: none. Verification: ok.'* ]] || fail
 
@@ -617,13 +695,15 @@ EOF
 done
 WEZTERM_PANE=3 "$worker" wez-1 --engine codex --no-worktree --brief 'WezTerm pane' >/dev/null
 WEZTERM_PANE=3 "$worker" wez-2 --engine codex --no-worktree --brief 'WezTerm stacked' >/dev/null
-grep -q '^wezterm cli split-pane --pane-id 3 --right --percent 40 --cwd .* -- .*wez-1-.*\.monitor\.sh$' "$PANES_LOG"
+grep -q '^wezterm cli split-pane --pane-id 3 --right --percent 40 --cwd .* -- sh -c .*wez-1-.*\.monitor\.sh; wezterm cli kill-pane --pane-id' "$PANES_LOG"
 grep -q '^wezterm cli activate-pane --pane-id 3$' "$PANES_LOG"
-grep -q '^wezterm cli split-pane --pane-id 71 --bottom --cwd .* -- .*wez-2-.*\.monitor\.sh$' "$PANES_LOG"
+grep -q '^wezterm cli list --format json$' "$PANES_LOG"
+grep -q '^wezterm cli split-pane --pane-id 71 --bottom --cwd .* -- sh -c .*wez-2-.*\.monitor\.sh; wezterm cli kill-pane --pane-id' "$PANES_LOG"
 KITTY_WINDOW_ID=5 "$worker" kit-1 --engine codex --no-worktree --brief 'Kitty pane' >/dev/null
 KITTY_WINDOW_ID=5 "$worker" kit-2 --engine codex --no-worktree --brief 'Kitty stacked' >/dev/null
 grep -q '^kitten @ launch --keep-focus --match id:5 --location=vsplit --title kit-1 · codex --cwd ' "$PANES_LOG"
 grep -q '^kitten @ launch --keep-focus --match id:91 --location=hsplit --title kit-2 · codex ' "$PANES_LOG"
+grep -q 'sh -c .*kit-1-.*\.monitor\.sh; kitten @ close-window --match "id:\$KITTY_WINDOW_ID"' "$PANES_LOG"
 ZELLIJ=0 ZELLIJ_SESSION_NAME=main "$worker" zel-1 --engine codex --no-worktree --brief 'Zellij pane' >/dev/null
 grep -q '^zellij run --floating --close-on-exit --name zel-1 · codex --cwd .* -- .*zel-1-.*\.monitor\.sh$' "$PANES_LOG"
 cat >"$test_bin/osascript" <<'EOF'

@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Never reach a real terminal from a test.
+unset SQUAD_DEVKIT_GHOSTTY_TERMINAL GHOSTTY_SURFACE_ID WEZTERM_PANE KITTY_WINDOW_ID ZELLIJ TMUX TMUX_PANE \
+  HERDR_PANE_ID HERDR_ENV ITERM_SESSION_ID ORCA_PANE_KEY SQUAD_DEVKIT_ORCA_TERMINAL
+export SQUAD_DEVKIT_NOTIFY=0
 trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 # bash 3.2 (macOS) does not exit on a failed [[ ]] under set -e.

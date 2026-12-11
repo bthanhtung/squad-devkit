@@ -7,9 +7,11 @@
 # Terminal.app, GNOME Terminal, or Konsole, get one dashboard window per
 # manager session running `squad-worker-monitor --all`.
 #
-# squad_open_monitor <command-script> <title> <workspace> <state-directory> <dashboard-script>
+# squad_open_monitor <command-script> <title> <workspace> <state-directory> <dashboard-script> [required]
 # SQUAD_WORKER_PANES=0 disables panes; SQUAD_WORKER_DASHBOARD=0 disables the
-# dashboard window.
+# dashboard window. SQUAD_WORKER_MAX_PANES (default 4) caps the live monitor
+# panes per manager and SQUAD_WORKER_PANE_MIN_ROWS (default 8) refuses splits
+# that would leave a pane smaller than that, so stacked panes stay usable.
 
 squad_panes_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$squad_panes_lib/squad-jq.sh"
@@ -27,6 +29,19 @@ squad_panes_lock() {
 
 squad_panes_unlock() {
   rmdir "$1/${2:-.pane.lock}" 2>/dev/null || true
+}
+
+# A bad value must not break the layout, so fall back to the defaults.
+squad_panes_max_panes() {
+  local value="${SQUAD_WORKER_MAX_PANES:-4}"
+  [[ "$value" =~ ^[0-9]+$ ]] && (( value > 0 )) || value=4
+  printf '%s\n' "$value"
+}
+
+squad_panes_min_rows() {
+  local value="${SQUAD_WORKER_PANE_MIN_ROWS:-8}"
+  [[ "$value" =~ ^[0-9]+$ ]] && (( value >= 2 )) || value=8
+  printf '%s\n' "$value"
 }
 
 # Resolve one Orca build; never fall through to a different runtime.
@@ -163,6 +178,40 @@ squad_panes_auto_tmux() {
   printf 'yes (no split backend in %s)\n' "${TERM_PROGRAM:-this terminal}"
 }
 
+# Live monitor panes in the manager's tab as "<rows> <pane-id>" lines, biggest
+# first. A pane is a monitor when its label looks like the "<worker> · <engine>"
+# title squad_open_monitor sets; panes herdr reports as exited are skipped.
+# Returns 1 when herdr cannot list panes, so the caller falls back to the
+# previous-pane split it used before.
+squad_panes_herdr_live() {
+  local manager="$1" panes
+  panes="$(herdr pane list 2>/dev/null || true)"
+  [[ -n "$panes" ]] || return 1
+  printf '%s' "$panes" | squad_jq -r --arg manager "$manager" '
+    (.result.panes? // .panes? // []) as $panes
+    | (first($panes[]? | select(.pane_id? == $manager) | (.tab_id? // .tab? // "")) // "") as $tab
+    | [ $panes[]?
+        | select((.pane_id? // "") != "" and (.pane_id? // "") != $manager)
+        | select($tab == "" or ((.tab_id? // .tab? // "") == $tab))
+        | select((.label? // .title? // "") | contains(" · "))
+        | select((.exited? // false) != true)
+        | { id: (.pane_id | tostring),
+            rows: ((.rows? // .height? // 0) | tonumber? // 0) }
+      ]
+    | sort_by(-.rows)
+    | .[] | "\(.rows) \(.id)"
+  ' 2>/dev/null || true
+}
+
+# Rows of a WezTerm pane, or empty when the pane list is unavailable.
+squad_panes_wezterm_rows() {
+  local pane_id="$1" rows
+  rows="$(wezterm cli list --format json 2>/dev/null | squad_jq -r --arg id "$pane_id" '
+    [.. | objects | select((.pane_id? // "") | tostring == $id) | (.size? | .rows?)][0] // empty
+  ' 2>/dev/null)" || rows=""
+  printf '%s' "$rows"
+}
+
 squad_open_monitor() {
   # shellcheck disable=SC2034 # read by callers (squad-worker.sh)
   SQUAD_PANES_LAST_BACKEND="" SQUAD_PANES_LAST_CREATED="" SQUAD_PANES_LAST_FILE=""
@@ -190,10 +239,12 @@ squad_open_monitor() {
       return 1
     fi
     [[ "$backend" != herdr ]] || squad_panes_herdr_reap_stale "$manager"
-    local last_file="$state/.$backend-${manager//[^A-Za-z0-9_-]/_}.last" previous="" created=""
+    local last_file="$state/.$backend-${manager//[^A-Za-z0-9_-]/_}.last" previous="" created="" status=0
     [[ -f "$last_file" ]] && previous="$(cat "$last_file")"
     local errfile="$state/.$backend.err" detail=""
-    if ! created="$("squad_panes_$backend" "$manager" "$previous" "$command_script" "$title" "$workspace" "$state" 2>"$errfile")"; then created=""; fi
+    # 2 is a spent pane budget and 3 is a pane too small to split: say so, run
+    # unpaned, and open no dashboard window either way.
+    created="$("squad_panes_$backend" "$manager" "$previous" "$command_script" "$title" "$workspace" "$state" 2>"$errfile")" || status=$?
     [[ "$backend" != orca || ! -s "$errfile" ]] || detail="$(head -c 400 "$errfile" | tr -c '[:print:]\n' ' ' | tr '\n' ' ')"
     rm -f "$errfile"
     [[ "$created" != *[[:space:]]* ]] || created=""
@@ -204,6 +255,14 @@ squad_open_monitor() {
     fi
     squad_panes_unlock "$state"
     [[ -n "$created" ]] && return 0
+    if (( status == 2 )); then
+      echo "squad-worker: pane limit reached (SQUAD_WORKER_MAX_PANES=$(squad_panes_max_panes)); run squad-worker-monitor --all to watch every worker" >&2
+      return 0
+    fi
+    if (( status == 3 )); then
+      echo "squad-worker: the monitor column has no room for another pane (SQUAD_WORKER_PANE_MIN_ROWS=$(squad_panes_min_rows)); run squad-worker-monitor --all to watch every worker" >&2
+      return 0
+    fi
     if [[ "$required" == required ]]; then
       echo "squad-worker: $backend split failed or returned an invalid handle${detail:+ ($detail)}; fix the terminal or use tmux" >&2
       return 1
@@ -219,7 +278,11 @@ squad_open_monitor() {
 }
 
 squad_panes_tmux() {
-  local manager="$1" command_script="$3" title="$4" workspace="$5" pane
+  local manager="$1" command_script="$3" title="$4" workspace="$5" pane live max
+  max="$(squad_panes_max_panes)"
+  live="$(tmux list-panes -t "$manager" -F '#{pane_title}' 2>/dev/null | grep -c ' · ' || true)"
+  [[ "$live" =~ ^[0-9]+$ ]] || live=0
+  (( live < max )) || return 2
   pane="$(tmux split-window -d -h -P -F '#{pane_id}' -t "$manager" -c "$workspace" "$command_script")" || return 1
   tmux select-pane -t "$pane" -T "$title" 2>/dev/null || true
   tmux select-layout -t "$manager" main-vertical 2>/dev/null || true
@@ -509,42 +572,110 @@ squad_panes_herdr_reap_stale() {
   return 0
 }
 
+# Keeps the monitor column at most 40% of the tab. herdr split --ratio is the
+# share kept by the ORIGINAL pane, so this only resizes when the split still
+# came out wider. `pane resize --direction right` shrinks the right-hand pane
+# (`left` grows it, measured on herdr); builds without `pane resize` are left
+# to the ratio.
+squad_panes_herdr_narrow() {
+  local created="$1" layout area width target amount
+  herdr pane resize --help >/dev/null 2>&1 || return 0
+  layout="$(herdr pane layout --pane "$created" 2>/dev/null)" || layout=""
+  [[ -n "$layout" ]] || return 0
+  area="$(printf '%s' "$layout" | squad_jq -r '.result.layout.area.width // empty' 2>/dev/null)" || area=""
+  width="$(printf '%s' "$layout" | squad_jq -r --arg id "$created" '
+    first(.result.layout.panes[]? | select(.pane_id? == $id) | .rect.width) // empty
+  ' 2>/dev/null)" || width=""
+  [[ "$area" =~ ^[0-9]+$ && "$width" =~ ^[0-9]+$ ]] || return 0
+  target=$(( area * 2 / 5 ))
+  (( width > target )) || return 0
+  amount="$(awk -v delta="$(( width - target ))" -v area="$area" \
+    'BEGIN { printf "%.4f", delta / area }')"
+  herdr pane resize --pane "$created" --direction right --amount "$amount" >/dev/null 2>&1 || true
+}
+
 squad_panes_herdr() {
-  local manager="$1" previous="$2" command_script="$3" title="$4" workspace="$5" output="" created
-  if [[ -n "$previous" ]]; then
+  local manager="$1" previous="$2" command_script="$3" title="$4" workspace="$5"
+  local min_rows max_panes live="" list_known=0 count=0 new_column=0 target="" rows=0
+  local output="" created pane_command
+  min_rows="$(squad_panes_min_rows)"
+  max_panes="$(squad_panes_max_panes)"
+  if live="$(squad_panes_herdr_live "$manager")"; then list_known=1; fi
+  [[ -z "$live" ]] || count="$(printf '%s\n' "$live" | grep -c . || true)"
+  (( count < max_panes )) || return 2
+  if (( count > 0 )); then
+    # A live monitor column exists: stack inside it, never beside it. Split the
+    # biggest pane so both halves stay above the row floor.
+    rows="$(printf '%s\n' "$live" | awk 'NR == 1 { print $1 + 0 }')"
+    if (( rows == 0 )); then
+      # This herdr does not report rows, so the floor cannot be checked.
+      target="$(printf '%s\n' "$live" | awk 'NR == 1 { print $2 }')"
+    else
+      target="$(printf '%s\n' "$live" |
+        awk -v min_rows="$min_rows" '$1 + 0 >= 2 * min_rows { print $2; exit }')"
+      [[ -n "$target" ]] || return 3
+    fi
+    output="$(herdr pane split "$target" --direction down --cwd "$workspace" --no-focus 2>/dev/null || true)"
+    [[ "$output" == *'"pane_id"'* ]] || return 1
+  elif (( list_known == 0 )) && [[ -n "$previous" ]]; then
+    # No listing: the previous monitor is the only evidence of the column.
     output="$(herdr pane split "$previous" --direction down --cwd "$workspace" --no-focus 2>/dev/null || true)"
-  fi
-  if [[ "$output" != *'"pane_id"'* ]]; then
-    output="$(herdr pane split "$manager" --direction right --cwd "$workspace" --no-focus)" || return 1
+    [[ "$output" == *'"pane_id"'* ]] || return 1
+  else
+    # No live monitor: the first monitor opens the column to the manager's
+    # right. --ratio is the share kept by the ORIGINAL pane: 0.6 leaves the
+    # manager 60% and the monitor column 40%. Older herdr builds without
+    # --ratio still get the plain split.
+    new_column=1
+    output="$(herdr pane split "$manager" --direction right --ratio 0.6 --cwd "$workspace" --no-focus 2>/dev/null || true)"
+    if [[ "$output" != *'"pane_id"'* ]]; then
+      output="$(herdr pane split "$manager" --direction right --cwd "$workspace" --no-focus)" || return 1
+    fi
   fi
   created="$(printf '%s' "$output" | squad_jq -er '.result.pane.pane_id | select(type == "string" and length > 0)')" || return 1
   [[ -n "$created" ]] || return 1
+  (( new_column == 0 )) || squad_panes_herdr_narrow "$created"
   herdr pane rename "$created" "$title" >/dev/null 2>&1 || true
-  herdr pane run "$created" "exec $(printf '%q' "$command_script")" >/dev/null 2>&1 || return 1
+  # Close the pane once the monitor exits: herdr keeps a dead pane labelled
+  # "Process exited" otherwise. Close errors must not fail the worker.
+  pane_command="$(printf '%q' "$command_script"); herdr pane close $(printf '%q' "$created") >/dev/null 2>&1 || true"
+  herdr pane run "$created" "$pane_command" >/dev/null 2>&1 || return 1
   printf '%s\n' "$created"
 }
 
 squad_panes_wezterm() {
-  local manager="$1" previous="$2" command_script="$3" workspace="$5" created=""
+  local manager="$1" previous="$2" command_script="$3" workspace="$5"
+  local created="" rows min_rows pane_command
+  min_rows="$(squad_panes_min_rows)"
+  # Close the pane once the monitor exits; kill errors must not fail the worker.
+  pane_command="$(printf '%q' "$command_script"); wezterm cli kill-pane --pane-id \"\$WEZTERM_PANE\" >/dev/null 2>&1 || true"
   if [[ -n "$previous" ]]; then
-    created="$(wezterm cli split-pane --pane-id "$previous" --bottom --cwd "$workspace" -- "$command_script" 2>/dev/null || true)"
+    rows="$(squad_panes_wezterm_rows "$previous")"
+    # Never stack into a pane that would drop below the row floor.
+    if [[ "$rows" =~ ^[0-9]+$ ]] && (( rows < 2 * min_rows )); then
+      return 3
+    fi
+    created="$(wezterm cli split-pane --pane-id "$previous" --bottom --cwd "$workspace" -- sh -c "$pane_command" 2>/dev/null || true)"
   fi
   if [[ -z "$created" ]]; then
-    created="$(wezterm cli split-pane --pane-id "$manager" --right --percent 40 --cwd "$workspace" -- "$command_script")" || return 1
+    created="$(wezterm cli split-pane --pane-id "$manager" --right --percent 40 --cwd "$workspace" -- sh -c "$pane_command")" || return 1
   fi
   wezterm cli activate-pane --pane-id "$manager" >/dev/null 2>&1 || true
   printf '%s\n' "$created"
 }
 
 squad_panes_kitty() {
-  local manager="$1" previous="$2" command_script="$3" title="$4" workspace="$5" created=""
+  local manager="$1" previous="$2" command_script="$3" title="$4" workspace="$5"
+  local created="" pane_command
+  # Close the window once the monitor exits; close errors must not fail the worker.
+  pane_command="$(printf '%q' "$command_script"); kitten @ close-window --match \"id:\$KITTY_WINDOW_ID\" >/dev/null 2>&1 || true"
   if [[ -n "$previous" ]]; then
     created="$(kitten @ launch --keep-focus --match "id:$previous" --location=hsplit \
-      --title "$title" --cwd "$workspace" "$command_script" 2>/dev/null || true)"
+      --title "$title" --cwd "$workspace" sh -c "$pane_command" 2>/dev/null || true)"
   fi
   if [[ -z "$created" ]]; then
     created="$(kitten @ launch --keep-focus --match "id:$manager" --location=vsplit \
-      --title "$title" --cwd "$workspace" "$command_script")" || return 1
+      --title "$title" --cwd "$workspace" sh -c "$pane_command")" || return 1
   fi
   printf '%s\n' "$created"
 }

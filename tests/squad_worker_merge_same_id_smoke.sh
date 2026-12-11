@@ -3,6 +3,10 @@
 # a newer same-id run in another repository must not supply the --own scope or the repository.
 # A stub engine stands in for every real one; nothing touches the network.
 set -euo pipefail
+# Never reach a real terminal from a test.
+unset SQUAD_DEVKIT_GHOSTTY_TERMINAL GHOSTTY_SURFACE_ID WEZTERM_PANE KITTY_WINDOW_ID ZELLIJ TMUX TMUX_PANE \
+  HERDR_PANE_ID HERDR_ENV ITERM_SESSION_ID ORCA_PANE_KEY SQUAD_DEVKIT_ORCA_TERMINAL
+export SQUAD_DEVKIT_NOTIFY=0
 unset HC_TERMINAL_ID SQUAD_DEVKIT_WORKSPACE SQUAD_WORKTREE_WORKSPACE SQUAD_MANAGER_ID SQUAD_DEVKIT_YOLO \
   SQUAD_WORKER_REQUIRE_PLAN
 unset TMUX TMUX_PANE SQUAD_DEVKIT_GHOSTTY_TERMINAL HERDR_PANE_ID HERDR_ENV HERDR_SOCKET_PATH \
@@ -40,13 +44,15 @@ printf '%s\n' "$*" >>"$WORKER_HERDR_LOG"
 if [[ "$1 $2" == 'pane split' ]]; then
   printf '{"result":{"pane":{"pane_id":"w1:p%s","focused":false}}}\n' "$(grep -c '^pane split' "$WORKER_HERDR_LOG")"
 elif [[ "$1 $2" == 'pane run' ]]; then
-  bash -c "$4" >/dev/null 2>&1 &
+  # Do not run the pane command: it ends by closing its pane with `herdr`, and a
+  # background job outliving this test would resolve that against a real herdr.
+  :
 fi
 EOF
 chmod +x "$tmp/bin/herdr"
 export PATH="$repo_root/target/debug:$tmp/bin:$PATH"
 export WORKER_HERDR_LOG="$tmp/herdr"
-# Pin the classic view: the fake herdr runs monitors without a TTY.
+# Pin the classic view: the fake herdr only records the pane calls.
 export HERDR_ENV=1 HERDR_PANE_ID=w1:pM SQUAD_WORKER_PANE_HOLD=0 SQUAD_WORKER_VIEW=panes
 worker="$repo_root/scripts/squad-worker.sh"
 git_q() { git -c user.name=t -c user.email=t@t "$@"; }
