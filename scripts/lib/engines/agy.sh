@@ -8,7 +8,12 @@ engine_agy_check_deps() {
 
 engine_agy_build_command() {
   squad_engine_require_jq || return 1
-  engine_command=(agy -p "$prompt" --mode accept-edits --output-format stream-json)
+  local agy_mode="accept-edits"
+  # Reviewers and scouts run in place on the project, so keep them read-only.
+  if [[ "${role:-}" == reviewer || "${role:-}" == scout ]]; then
+    agy_mode="plan"
+  fi
+  engine_command=(agy -p "$prompt" --mode "$agy_mode" --output-format stream-json)
   if [[ "$yolo" == 1 ]]; then
     engine_command+=(--dangerously-skip-permissions)
   else

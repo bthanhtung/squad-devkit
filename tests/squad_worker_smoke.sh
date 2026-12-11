@@ -752,7 +752,7 @@ printf 'worker=live-1\nengine=codex\nprofile=high\nrole=dev\ntitle=Live run\ntas
   printf 'All good.\n' >"$flicker/run.md"
   printf 'state=completed\nfinished=%s\n' "$(date +%s)" >>"$flicker/run.status"
 ) &
-monitor_command="SQUAD_WORKER_PANE_HOLD=1 COLUMNS=80 $repo_root/scripts/squad-worker-monitor.sh $flicker/run.status"
+monitor_command="TERM=xterm-256color SQUAD_WORKER_PANE_HOLD=1 COLUMNS=80 $repo_root/scripts/squad-worker-monitor.sh $flicker/run.status"
 if script --version >/dev/null 2>&1; then
   script -q -c "$monitor_command" "$flicker/tty" </dev/null >/dev/null 2>&1
 else
@@ -773,7 +773,7 @@ visible="$(LC_ALL=C sed -e "s/$(printf '\033')\\[[0-9;?]*[A-Za-z]//g" "$flicker/
 probe_workspace="$temp_directory/client-probe"
 mkdir -p "$probe_workspace"
 (cd "$probe_workspace" && squad init >/dev/null)
-for engine in grok ccr claude codex opencode; do
+for engine in grok agy ccr claude codex opencode; do
   expected="$engine"
   if ! (cd "$probe_workspace" && squad join "probe-$engine" --client "$engine" >/dev/null 2>&1); then
     case "$engine" in

@@ -87,13 +87,13 @@ Workers see only the brief, so make it complete.
 ## Choose the worker
 
 Pick the cheapest worker that can do the task well. Trust, highest first:
-claude > codex > opencode > grok > ccr.
+claude > codex > opencode > grok, agy > ccr.
 
 | Task | Options |
 |---|---|
 | Must be right first time (high risk or complexity) | `--engine claude` (`--model haiku` by default, `sonnet` for complex work, `opus` for the hardest) |
 | Normal implementation, debugging, tests; anything needing a shell or MCP | `--engine codex` (`--profile medium` for mechanical work; `--mcp NAME` to enable one MCP server) |
-| Low-risk work or a second opinion (experimental) | `--engine opencode` or `grok` |
+| Low-risk work or a second opinion (experimental) | `--engine opencode`, `grok`, or `agy` |
 | Docs and small exact edits | `--engine ccr` (cheap, file tools only, no shell) |
 
 Roles: `--role dev|tester|reviewer|researcher|scout` (reviewers, scouts, and researchers read

@@ -59,8 +59,8 @@ squad_has_jq || fail_early "missing required command: jq"
 [[ "$SQUAD_SM_MAX_CHILDREN" =~ ^[1-9][0-9]*$ ]] || fail_early "SQUAD_SM_MAX_CHILDREN must be a positive integer: $SQUAD_SM_MAX_CHILDREN"
 
 case "$SQUAD_SM_ENGINE" in
-  claude|codex) ;;
-  *) fail_early "unsupported SQUAD_SM_ENGINE: $SQUAD_SM_ENGINE (expected claude or codex)" ;;
+  agy|claude|codex) ;;
+  *) fail_early "unsupported SQUAD_SM_ENGINE: $SQUAD_SM_ENGINE (expected agy, claude, or codex)" ;;
 esac
 
 # shellcheck source=lib/squad-worker-model.sh
@@ -133,7 +133,8 @@ sm_turn_tokens() {
   local count
   count="$(squad_jq -R -r -s '
     [split("\n")[] | fromjson? | select(type == "object")
-     | if .type == "result" or .type == "turn.completed" then (.usage // empty)
+     | if .event == "result" then (.result.usage // .usage // empty)
+       elif .type == "result" or .type == "turn.completed" then (.usage // empty)
        else empty end
      | select(type == "object")
      | ((.input_tokens // 0) + (.output_tokens // 0))]
@@ -399,7 +400,7 @@ validate_plan_json() {
              else empty end),
             (($c.engine // "opencode") as $eng |
              if (($eng | type) != "string") or
-                (($eng == "opencode") | not) and ((($eng == "claude") and $allow_claude) | not) then
+                (($eng | IN("agy","opencode")) | not) and ((($eng == "claude") and $allow_claude) | not) then
               "child[\($idx)]: disallowed engine \($eng)"
              else empty end),
             (($c.model // "default") as $mdl |
@@ -469,9 +470,9 @@ validate_plan_json() {
   return 0
 }
 
-allowed_engines_label="opencode"
+allowed_engines_label="opencode, agy"
 if [[ "${SQUAD_SM_ALLOW_CLAUDE:-0}" == 1 ]]; then
-  allowed_engines_label="opencode, claude"
+  allowed_engines_label="opencode, agy, claude"
 fi
 
 build_plan_prompt() {

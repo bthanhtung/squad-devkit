@@ -156,7 +156,16 @@ fn parse_status(path: &Path, input: &str) -> Result<RunRecord> {
             bail!("status missing {key}: {}", path.display());
         }
     }
-    if !["running", "completed", "partial", "failed", "stopped", "lost"].contains(&details["state"].as_str()) {
+    if ![
+        "running",
+        "completed",
+        "partial",
+        "failed",
+        "stopped",
+        "lost",
+    ]
+    .contains(&details["state"].as_str())
+    {
         bail!("invalid run state");
     }
     for key in ["started", "finished", "pid"] {
