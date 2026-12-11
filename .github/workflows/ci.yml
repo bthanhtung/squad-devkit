@@ -112,6 +112,9 @@ jobs:
           bash tests/squad_orchestration_smoke.sh
           bash tests/squad_devkit_tools_smoke.sh
           bash tests/squad_worker_plan_smoke.sh
+          bash tests/squad_plan_bundle_smoke.sh
+          bash tests/squad_worker_plan_bundle_smoke.sh
+          bash tests/squad_telegram_plan_smoke.sh
           bash tests/squad_worker_routing_smoke.sh
           PHASE4_GUARD_PARITY=1 bash tests/squad_devkit_manager_guard_smoke.sh
           SQUAD_RUST_DISABLE=1 bash tests/squad_devkit_manager_guard_smoke.sh

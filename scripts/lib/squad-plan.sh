@@ -350,3 +350,385 @@ plan_task_entry() {
     END { if (matches != 1) exit 1; printf "%s", body }
   '
 }
+
+# ---------------------------------------------------------------- plan bundles
+# A bundle lives in <workspace>/.squad/plans/<slug>/: plan.md, briefs/,
+# subplans/, evidence/, ledger.tsv (tab separated) and the generated INDEX.md /
+# handoff.md. squad-devkit.sh uses it for `squad-devkit plan ...`; squad-worker.sh
+# writes the ledger, briefs, sub-plans and evidence, and resolves the current
+# bundle per manager.
+
+# Workspace = the squad workspace, same rules as squad-worker.sh, but a directory
+# without .squad/ is still usable to create the first bundle.
+squad_plan_workspace() {
+  if [[ -n "${SQUAD_DEVKIT_WORKSPACE:-}" && -d "$SQUAD_DEVKIT_WORKSPACE/.squad" ]]; then
+    printf '%s\n' "$SQUAD_DEVKIT_WORKSPACE"
+    return 0
+  fi
+  local directory="$PWD"
+  while [[ ! -d "$directory/.squad" && "$directory" != / ]]; do
+    directory="$(dirname "$directory")"
+  done
+  [[ -d "$directory/.squad" ]] || directory="$PWD"
+  printf '%s\n' "$directory"
+}
+
+squad_plan_die() {
+  local message="$1" code="${2:-1}"
+  printf '%s\n' "$message" >&2
+  exit "$code"
+}
+
+squad_plan_valid_slug() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]]
+}
+
+# Current bundle: <workspace>/.squad/plans/.current-<SQUAD_MANAGER_ID>, or plain
+# .current when the id is unset or unsafe (single-manager and ad-hoc shells).
+# The manager launcher exports the id; its workers inherit it.
+squad_plan_current_path() {
+  local manager="${SQUAD_MANAGER_ID:-}"
+  if [[ "$manager" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+    printf '%s\n' "$1/.squad/plans/.current-$manager"
+    return 0
+  fi
+  printf '%s\n' "$1/.squad/plans/.current"
+}
+
+# Print the current slug, or return 1 when none is set or it is invalid.
+squad_plan_current() {
+  local workspace="$1" file slug=''
+  file="$(squad_plan_current_path "$workspace")"
+  if [[ -f "$file" ]]; then
+    IFS= read -r slug <"$file" || true
+    slug="${slug%$'\r'}"
+  fi
+  if [[ -z "$slug" ]] || ! squad_plan_valid_slug "$slug"; then
+    return 1
+  fi
+  printf '%s\n' "$slug"
+}
+
+# `plan current`: the slug, or "(none)".
+squad_plan_current_print() {
+  local workspace="$1" slug
+  if slug="$(squad_plan_current "$workspace")"; then
+    printf '%s\n' "$slug"
+  else
+    printf '(none)\n'
+  fi
+}
+
+# `plan use <slug>` (the bundle must exist) or `plan use --clear`.
+squad_plan_use() {
+  local workspace="$1" slug="$2" file
+  file="$(squad_plan_current_path "$workspace")"
+  if [[ "$slug" == '--clear' ]]; then
+    rm -f "$file"
+    return 0
+  fi
+  squad_plan_valid_slug "$slug" || squad_plan_die "Invalid plan slug: $slug" 2
+  [[ -d "$workspace/.squad/plans/$slug" ]] || squad_plan_die "Plan not found: $slug" 2
+  mkdir -p "$workspace/.squad/plans"
+  printf '%s\n' "$slug" >"$file"
+}
+
+# Redact credential-looking values before handoff text leaves the machine.
+# Specific key shapes run first: the generic keyword pattern would otherwise
+# swallow only the "Bearer" word and leave the token behind. PEM blocks span
+# lines, hence -0777.
+squad_plan_redact() {
+  perl -0777 -pe 's/\b(Basic|Bearer|Token)\s+[A-Za-z0-9+\/=._-]{8,}/[redacted]/g; s/AIza[0-9A-Za-z_-]{30,}/[redacted]/g; s/ol_api_[A-Za-z0-9]+/[redacted]/g; s/sk-[A-Za-z0-9_-]{16,}/[redacted]/g; s/AKIA[0-9A-Z]{16}/[redacted]/g; s/gh[pousr]_[A-Za-z0-9]{20,}/[redacted]/g; s/glpat-[A-Za-z0-9_-]{20,}/[redacted]/g; s/xox[abprs]-[A-Za-z0-9-]{10,}/[redacted]/g; s/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/[redacted]/g; s{(://[^/@\s:]+:)[^/@\s]+@}{${1}[redacted]@}g; s/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----/[redacted private key]/gs; s/(?:token|secret|password|api[_-]?key|authorization)["\x27:= ]+[^\s"\x27]{6,}/[redacted]/ig'
+}
+
+# Per-worker latest run row (status completed|failed|stopped) and the merge,
+# discard or no-change status after it, in ledger order of first appearance.
+# Prints TSV lines: row/worker fields, runs count, cost, failures.
+squad_plan_ledger_summary() {
+  awk -F '\t' '
+    NR == 1 { next }
+    !($2 in seen) { seen[$2] = 1; order[++count] = $2 }
+    $7 ~ /^(completed|failed|stopped)$/ {
+      run[$2] = $3
+      engine[$2] = $4
+      model[$2] = $5
+      status[$2] = $7
+      cost[$2] = $8
+      files[$2] = $9
+      evidence[$2] = $10
+      if (!($2 in merged)) merged[$2] = "pending"
+      has[$2] = 1
+      runs++
+      value = $8
+      sub(/^\$/, "", value)
+      if (value ~ /^[0-9]+([.][0-9]+)?$/) total += value
+    }
+    $7 ~ /^(merged|merged-conflicts|discarded|no-changes)$/ { merged[$2] = $7; mergeSeen[$2] = 1 }
+    END {
+      failed = ""
+      for (i = 1; i <= count; i++) {
+        worker = order[i]
+        if (!(worker in has) && !(worker in merged)) continue
+        eng = (worker in engine ? engine[worker] : "-")
+        mdl = (worker in model ? model[worker] : "-")
+        if (mdl == "" || mdl == "-") engmodel = (eng == "-" ? "-/-" : eng)
+        else engmodel = eng "/" mdl
+        mrg = (worker in merged ? merged[worker] : "-")
+        # A completed run that changed no files needs no merge row.
+        if (mrg == "pending" && (worker in has) && status[worker] == "completed" && files[worker] == "0" && !(worker in mergeSeen)) mrg = "-"
+        printf "row\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", worker, (worker in run ? run[worker] : "-"), engmodel, (worker in status ? status[worker] : "-"), (worker in cost ? cost[worker] : "-"), (worker in files ? files[worker] : "-"), mrg, (worker in evidence ? evidence[worker] : "-")
+        if (!(worker in has)) {
+          if (mrg == "merged-conflicts") failed = failed (failed == "" ? "" : ", ") worker
+        } else if (status[worker] != "completed" || mrg == "pending" || mrg == "merged-conflicts") {
+          failed = failed (failed == "" ? "" : ", ") worker
+        }
+      }
+      printf "runs\t%d\n", runs
+      printf "cost\t%.2f\n", total
+      printf "failed\t%s\n", failed
+    }
+  ' "$1"
+}
+
+# Unique run ids from run rows, in ledger order.
+squad_plan_run_order() {
+  awk -F '\t' '
+    NR == 1 { next }
+    $7 ~ /^(completed|failed|stopped)$/ && !seen[$3]++ { print $3 }
+  ' "$1"
+}
+
+# Drop a "## Links" section: local paths are useless in a handoff.
+squad_plan_without_links() {
+  awk '
+    /^## Links[[:space:]]*$/ { skip = 1; next }
+    skip && /^## / { skip = 0 }
+    !skip
+  ' "$1"
+}
+
+squad_plan_new() {
+  local workspace="$1" slug="${2:-}" title="${3:-}" dir
+  [[ -n "$slug" ]] || squad_plan_die 'Usage: plan new <slug> [title]' 2
+  squad_plan_valid_slug "$slug" || squad_plan_die "Invalid plan slug: $slug" 2
+  dir="$workspace/.squad/plans/$slug"
+  [[ ! -e "$dir/plan.md" ]] || squad_plan_die "Plan already exists: $dir/plan.md"
+  mkdir -p "$dir/briefs" "$dir/subplans" "$dir/evidence"
+  printf '# %s\n\n## Triage\n\n## Goal\n\n## Findings\n\n## Decisions\n\n## Tasks\n\n## Acceptance\n\n## Open questions\n' \
+    "${title:-$slug}" >"$dir/plan.md"
+  printf '%s\n' "$dir/plan.md"
+}
+
+# One TSV line per bundle, newest first: slug, runs, last status, last ts.
+squad_plan_list() {
+  local workspace="$1" dir slug runs last_status last_ts stamp
+  for dir in "$workspace"/.squad/plans/*; do
+    [[ -d "$dir" ]] || continue
+    slug="$(basename "$dir")"
+    # Archive of loose legacy files (plan tidy); not a plan bundle.
+    [[ "$slug" != 'archive' ]] || continue
+    runs=0
+    last_status='-'
+    last_ts='-'
+    if [[ -f "$dir/ledger.tsv" ]]; then
+      read -r runs last_status last_ts < <(awk -F '\t' '
+        NR == 1 { next }
+        $7 ~ /^(completed|failed|stopped)$/ { runs++ }
+        { last_status = $7; last_ts = $1 }
+        END { printf "%d\t%s\t%s\n", runs, (last_status == "" ? "-" : last_status), (last_ts == "" ? "-" : last_ts) }
+      ' "$dir/ledger.tsv")
+    fi
+    stamp="$(squad_plan_mtime "$dir")"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$stamp" "$slug" "$runs" "$last_status" "$last_ts"
+  done | sort -rn | cut -f2-
+}
+
+# Portable mtime in epoch seconds: GNU stat, then BSD stat.
+squad_plan_mtime() {
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || printf '0'
+}
+
+# Portable epoch -> YYYY-MM: BSD date, then GNU date.
+squad_plan_month() {
+  local epoch="$1"
+  date -r "$epoch" '+%Y-%m' 2>/dev/null || date -d "@$epoch" '+%Y-%m' 2>/dev/null
+}
+
+# Destination for a loose file: keep the name, suffix -1, -2, ... on a clash.
+squad_plan_archive_path() {
+  local dir="$1" name="$2"
+  local stem="$name" ext='' candidate i=0
+  if [[ "$name" == *.* ]]; then
+    stem="${name%.*}"
+    ext=".${name##*.}"
+  fi
+  candidate="$dir/$name"
+  while [[ -e "$candidate" || -L "$candidate" ]]; do
+    i=$((i + 1))
+    candidate="$dir/$stem-$i$ext"
+  done
+  printf '%s\n' "$candidate"
+}
+
+# `plan tidy [--dry-run] [--days N]`: move loose legacy files (regular files
+# directly in .squad/plans/, not dotfiles or symlinks) into
+# archive/<YYYY-MM of mtime>/. Plan bundles (directories) are never touched.
+squad_plan_tidy() {
+  local workspace="$1"
+  shift
+  local dry_run=0 days=0 now cutoff plans file name mtime month dir target count=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run) dry_run=1 ;;
+      --days)
+        [[ $# -ge 2 ]] || squad_plan_die 'Usage: plan tidy [--dry-run] [--days N]' 2
+        days="$2"
+        shift
+        ;;
+      *) squad_plan_die "Unknown option: $1" 2 ;;
+    esac
+    shift
+  done
+  [[ "$days" =~ ^[0-9]+$ ]] || squad_plan_die "Invalid --days value: $days" 2
+  plans="$workspace/.squad/plans"
+  now="$(date +%s)"
+  cutoff=$((now - days * 86400))
+  for file in "$plans"/*; do
+    # Globs skip dotfiles; -f follows symlinks, so reject them explicitly.
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    name="$(basename "$file")"
+    mtime="$(squad_plan_mtime "$file")"
+    ((mtime <= cutoff)) || continue
+    month="$(squad_plan_month "$mtime")"
+    [[ -n "$month" ]] || continue
+    if ((dry_run)); then
+      printf 'would move %s -> archive/%s/\n' "$name" "$month"
+    else
+      dir="$plans/archive/$month"
+      mkdir -p "$dir"
+      target="$(squad_plan_archive_path "$dir" "$name")"
+      mv -- "$file" "$target"
+    fi
+    count=$((count + 1))
+  done
+  if ((dry_run)); then
+    printf 'Would move %d files to .squad/plans/archive/\n' "$count"
+  else
+    printf 'Moved %d files to .squad/plans/archive/\n' "$count"
+  fi
+}
+
+squad_plan_status() {
+  local slug="$1" workspace="$2" dir summary runs cost failed subplans file
+  dir="$workspace/.squad/plans/$slug"
+  [[ -d "$dir" ]] || squad_plan_die "Plan not found: $slug"
+  if [[ -f "$dir/ledger.tsv" ]]; then
+    summary="$(squad_plan_ledger_summary "$dir/ledger.tsv")"
+  else
+    summary=$'runs\t0\ncost\t0.00\nfailed\t'
+  fi
+  runs="$(awk -F '\t' '$1 == "runs" { print $2 }' <<<"$summary")"
+  cost="$(awk -F '\t' '$1 == "cost" { print $2 }' <<<"$summary")"
+  failed="$(awk -F '\t' '$1 == "failed" { print $2 }' <<<"$summary")"
+  subplans=''
+  for file in "$dir"/subplans/*.md; do
+    [[ -f "$file" ]] || continue
+    subplans+="- $(basename "$file")"$'\n'
+  done
+
+  {
+    printf 'Plan status: %s\n\n' "$slug"
+    printf 'Worker\tRun\tEngine/model\tStatus\tCost\tFiles\tMerged\tEvidence\n'
+    awk -F '\t' '$1 == "row" { printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $2, $3, $4, $5, $6, $7, $8, $9 }' <<<"$summary"
+  } | column -t -s $'\t'
+  printf '\nRuns: %s\nCost: $%s\nFailed/not merged: %s\n' "$runs" "$cost" "${failed:-none}"
+  if [[ -n "$subplans" ]]; then
+    printf '\nSub-plans:\n%b' "$subplans"
+  fi
+
+  {
+    printf '# Plan status: %s\n\n' "$slug"
+    printf '| Worker | Run | Engine/model | Status | Cost | Files | Merged | Evidence |\n'
+    printf '|---|---|---|---|---:|---|---|---|\n'
+    awk -F '\t' '$1 == "row" { printf "| %s | %s | %s | %s | %s | %s | %s | %s |\n", $2, $3, $4, $5, $6, $7, $8, $9 }' <<<"$summary"
+    printf '\nRuns: %s\nCost: $%s\nFailed/not merged: %s\n' "$runs" "$cost" "${failed:-none}"
+    if [[ -n "$subplans" ]]; then
+      printf '\nSub-plans:\n%b' "$subplans"
+    fi
+  } >"$dir/INDEX.md"
+}
+
+# Writes <bundle>/handoff.md: the plan, the index, and every run's sub-plan and
+# evidence, with local paths dropped and credentials redacted. No network.
+squad_plan_handoff() {
+  local workspace="$1" slug="$2" dir title run
+  dir="$workspace/.squad/plans/$slug"
+  [[ -f "$dir/plan.md" ]] || squad_plan_die "Plan not found: $slug"
+  squad_plan_status "$slug" "$workspace" >/dev/null
+  title="$(sed -n '1s/^# //p' "$dir/plan.md")"
+
+  {
+    printf '# Squad handoff: %s\n\nGenerated: %s\n\n' "$title" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    cat "$dir/plan.md"
+    printf '\n## Index\n\n'
+    cat "$dir/INDEX.md"
+    if [[ -f "$dir/ledger.tsv" ]]; then
+      while IFS= read -r run; do
+        printf '\n### %s\n\n' "$run"
+        if [[ -f "$dir/subplans/$run.md" ]]; then
+          cat "$dir/subplans/$run.md"
+        fi
+        if [[ -f "$dir/evidence/$run.md" ]]; then
+          squad_plan_without_links "$dir/evidence/$run.md" | awk '!/^- (Worktree|Patch):/'
+        fi
+      done < <(squad_plan_run_order "$dir/ledger.tsv")
+    fi
+  } | squad_plan_redact >"$dir/handoff.md"
+
+  printf 'Handoff: %s\n' "$dir/handoff.md"
+}
+
+squad_plan_main() {
+  local workspace subcommand slug
+  workspace="$(squad_plan_workspace)"
+  subcommand="${1:-}"
+  if [[ $# -gt 0 ]]; then
+    shift
+  fi
+  case "$subcommand" in
+    new) squad_plan_new "$workspace" "$@" ;;
+    list) squad_plan_list "$workspace" ;;
+    tidy) squad_plan_tidy "$workspace" "$@" ;;
+    use)
+      [[ $# -eq 1 ]] || squad_plan_die 'Usage: plan use <slug>|--clear' 2
+      squad_plan_use "$workspace" "$1"
+      ;;
+    current)
+      [[ $# -eq 0 ]] || squad_plan_die 'Usage: plan current' 2
+      squad_plan_current_print "$workspace"
+      ;;
+    status)
+      [[ $# -le 1 ]] || squad_plan_die 'Usage: plan status [slug]' 2
+      if [[ $# -eq 1 ]]; then
+        slug="$1"
+      else
+        slug="$(squad_plan_current "$workspace")" || squad_plan_die 'No plan given and no current plan' 2
+      fi
+      squad_plan_valid_slug "$slug" || squad_plan_die "Invalid plan slug: $slug" 2
+      squad_plan_status "$slug" "$workspace"
+      ;;
+    handoff)
+      [[ $# -le 1 ]] || squad_plan_die 'Usage: plan handoff [slug]' 2
+      if [[ $# -eq 1 ]]; then
+        slug="$1"
+      else
+        slug="$(squad_plan_current "$workspace")" || squad_plan_die 'No plan given and no current plan' 2
+      fi
+      squad_plan_valid_slug "$slug" || squad_plan_die "Invalid plan slug: $slug" 2
+      squad_plan_handoff "$workspace" "$slug"
+      ;;
+    *)
+      squad_plan_die 'Usage: squad-devkit plan new|list|use|current|status|tidy|handoff' 2
+      ;;
+  esac
+}

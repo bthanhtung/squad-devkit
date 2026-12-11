@@ -124,6 +124,10 @@ Options:
   --no-plan REASON   Run without a plan and record why (excludes --plan)
   --no-plan-context  Do not add the plan's Goal, Findings and Decisions (and an optional
                      <plan>.context.md) to the worker's prompt
+  --plan-bundle SLUG Record the run in .squad/plans/SLUG (brief, sub-plan, evidence,
+                     ledger row) and follow its plan.md (default: SQUAD_PLAN_BUNDLE,
+                     else the manager's current bundle)
+  --no-plan-bundle   Ignore the current bundle for this run
   --own PATHS        Comma-separated files, directories or globs this worker may change
                      (repeatable). Changes elsewhere are recorded as scope_violation and
                      --merge refuses them unless --override-review is given
@@ -209,6 +213,8 @@ required_split=0
 manager_flag_set=""
 plan_argument=""
 no_plan_reason=""
+plan_slug="${SQUAD_PLAN_BUNDLE:-}"
+plan_bundle_disabled=0
 clone_url=""
 init_project=0
 override_review=""
@@ -265,7 +271,7 @@ one_line_reason() {
 while (( $# > 0 )); do
   case "$1" in --models|--engine|--project) ;; *) catalog_incompatible=1 ;; esac
   case "$1" in
-    --run-plan|--jobs|--retry|--max-launches|--plan-task|--resume|--engine-alive|--engine|--role|--title|--brief|--brief-file|--profile|--model|--model-tier|--mcp|--manager|--project|--timeout|--stop|--merge|--discard|--diff|--plan|--no-plan|--clone|--override-review|--own|--parent|--budget-tokens|--max-children|--tier-reason|--skip-plan-review|--verify|--gate|--expect-file|--loop)
+    --run-plan|--jobs|--retry|--max-launches|--plan-task|--resume|--engine-alive|--engine|--role|--title|--brief|--brief-file|--profile|--model|--model-tier|--mcp|--manager|--project|--timeout|--stop|--merge|--discard|--diff|--plan|--no-plan|--plan-bundle|--clone|--override-review|--own|--parent|--budget-tokens|--max-children|--tier-reason|--skip-plan-review|--verify|--gate|--expect-file|--loop)
       if (( $# < 2 )) || [[ -z "$2" ]]; then
         echo "Missing value for $1" >&2
         exit 2
@@ -305,6 +311,7 @@ while (( $# > 0 )); do
         --manager) manager_id="$2"; required_split=1; manager_flag_set=1 ;;
         --plan) plan_argument="$2" ;;
         --no-plan) no_plan_reason="$(one_line_reason --no-plan "$2")" || exit 2 ;;
+        --plan-bundle) plan_slug="$2" ;;
         --clone) clone_url="$2" ;;
         --own) owned_paths="${owned_paths:+$owned_paths,}$2" ;;
         --override-review) override_review="$(one_line_reason --override-review "$2")" || exit 2 ;;
@@ -336,6 +343,7 @@ while (( $# > 0 )); do
       all_mcp=1 ;;
     --init) init_project=1 ;;
     --no-plan-context) no_plan_context=1 ;;
+    --no-plan-bundle) plan_bundle_disabled=1 ;;
     --worktree) worktree_mode=1 ;;
     --no-worktree) worktree_mode=0 ;;
     --yolo) yolo=1 ;;
@@ -387,7 +395,8 @@ if (( task_mode == 1 )); then
     echo "--task and --brief/--brief-file are mutually exclusive" >&2
     exit 2
   fi
-  if [[ -z "$plan_argument" ]]; then
+  # --plan-bundle fills plan_argument from the bundle's plan.md below.
+  if [[ -z "$plan_argument" && -z "$plan_slug" ]]; then
     echo "--task requires --plan" >&2
     exit 2
   fi
@@ -455,6 +464,22 @@ find_workspace() {
     directory="$(dirname "$directory")"
   done
   printf '%s\n' "$directory"
+}
+
+# No --plan-bundle and no SQUAD_PLAN_BUNDLE: use the manager's current bundle
+# <workspace>/.squad/plans/.current-<SQUAD_MANAGER_ID>, or plain .current when
+# the id is unset or unsafe. A missing, empty or invalid file leaves the run
+# unbundled; a manager only auto-attaches a bundle it selected.
+apply_current_plan() {
+  local workspace="${1:-${workspace_root:-}}" file slug=''
+  [[ -z "$plan_slug" && "$plan_bundle_disabled" == 0 && -n "$workspace" ]] || return 0
+  file="$(squad_plan_current_path "$workspace")"
+  [[ -f "$file" ]] || return 0
+  IFS= read -r slug <"$file" || true
+  slug="${slug%$'\r'}"
+  squad_plan_valid_slug "$slug" || return 0
+  plan_slug="$slug"
+  printf 'Plan bundle: %s (current)\n' "$slug" >&2
 }
 
 # shellcheck source=lib/squad-worker-model.sh
@@ -634,6 +659,51 @@ record_worktree_action() {
       break
     fi
   done < <(worker_status_files "$target")
+}
+
+# Append one ledger row. Each row is built in memory and written with a single
+# printf so concurrent workers (O_APPEND) cannot interleave inside a row.
+plan_ledger() {
+  [[ -n "$plan_slug" ]] || return 0
+  local directory="$workspace_root/.squad/plans/$plan_slug" file field row="" first=1
+  local header=$'ts\tworker\trun\tengine\tmodel\trole\tstatus\tcost\tfiles\tevidence' tmp
+  file="$directory/ledger.tsv"
+  mkdir -p "$directory" || return 1
+  if [[ ! -e "$file" ]]; then
+    # Header via a complete temp file hard-linked into place: atomic, and a
+    # losing creator fails with EEXIST instead of truncating.
+    tmp="$(mktemp "$directory/.ledger.XXXXXX")" || return 1
+    if ! printf '%s\n' "$header" >"$tmp"; then
+      rm -f "$tmp"
+      return 1
+    fi
+    ln "$tmp" "$file" 2>/dev/null || true
+    rm -f "$tmp"
+  elif [[ ! -s "$file" ]]; then
+    printf '%s\n' "$header" >"$file" 2>/dev/null || return 1
+  fi
+  for field in "$@"; do
+    field="${field//$'\t'/ }"
+    field="${field//$'\n'/ }"
+    field="${field//$'\r'/ }"
+    if (( first )); then first=0; else row+=$'\t'; fi
+    row+="$field"
+  done
+  printf '%s\n' "$row" >>"$file"
+}
+
+# Record a merge, discard or no-change decision against the bundle ledger.
+plan_record_action() {
+  [[ -n "$plan_slug" ]] || return 0
+  local target="$1" event="$2" files="$3" brief_path run=-
+  # Brief filenames come from validated worker IDs and timestamps.
+  # shellcheck disable=SC2012
+  brief_path="$(ls -t "$workspace_root/.squad/plans/$plan_slug/briefs/$target-"*.md 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$brief_path" ]]; then
+    run="${brief_path##*/}"
+    run="${run%.md}"
+  fi
+  plan_ledger "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$target" "$run" - - - "$event" - "$files" -
 }
 
 # "  <id>  <worktree path>" for each worker worktree that still exists.
@@ -922,10 +992,10 @@ if [[ "$action" == resume ]]; then
     fi
   fi
   resume_args=("$stop_target")
-  for key in engine model model_tier role owned project profile title plan_task; do
+  for key in engine model model_tier role owned project profile title plan_task plan_bundle; do
     value="$(status_get "$resume_status" "$key")"
     [[ -n "$value" ]] || continue
-    case "$key" in model_tier) flag="model-tier" ;; owned) flag=own ;; plan_task) flag="plan-task" ;; *) flag="$key" ;; esac
+    case "$key" in model_tier) flag="model-tier" ;; owned) flag=own ;; plan_task) flag="plan-task" ;; plan_bundle) flag="plan-bundle" ;; *) flag="$key" ;; esac
     resume_args+=("--$flag" "$value")
   done
   value="$(status_get "$resume_status" plan)"
@@ -1179,6 +1249,7 @@ if [[ "$action" == merge || "$action" == discard || "$action" == diff ]]; then
   workspace_root="$(find_workspace)"
   export SQUAD_WORKTREE_WORKSPACE="$workspace_root"
   cd "$workspace_root"
+  [[ "$action" == diff ]] || apply_current_plan
   targets=()
   if [[ "$stop_target" == all && "$action" != diff ]]; then
     while IFS= read -r line; do
@@ -1210,8 +1281,14 @@ if [[ "$action" == merge || "$action" == discard || "$action" == diff ]]; then
       continue
     fi
     if [[ "$action" == discard ]]; then
+      action_files=0
+      if [[ -n "$plan_slug" ]]; then
+        worktree_commit "$home/$target" "$target: pending changes" >/dev/null 2>&1 || true
+        action_files="$(worktree_patch "$root" "$target" | git apply --numstat 2>/dev/null | wc -l | tr -d ' ' || true)"
+      fi
       worktree_remove "$root" "$target"
       record_worktree_action discarded
+      plan_record_action "$target" discarded "${action_files:-0}" || true
       echo "Discarded $target's worktree and branch squad/$target."
       continue
     fi
@@ -1221,15 +1298,18 @@ if [[ "$action" == merge || "$action" == discard || "$action" == diff ]]; then
     worktree_commit "$home/$target" "$target: pending changes" >/dev/null 2>&1 || true
     patch_file="$(mktemp)"
     worktree_patch "$root" "$target" >"$patch_file"
+    action_files="$(git apply --numstat "$patch_file" 2>/dev/null | wc -l | tr -d ' ' || true)"
     if [[ ! -s "$patch_file" ]]; then
       worktree_remove "$root" "$target"
       record_worktree_action merged
+      plan_record_action "$target" no-changes "${action_files:-0}" || true
       echo "$target made no changes; removed its worktree."
     elif ! review_gate "$target" "$patch_file" "$home/$target"; then
       exit_status=3
     elif apply_output="$(worktree_apply "$root" "$patch_file")"; then
       worktree_remove "$root" "$target"
       record_worktree_action merged
+      plan_record_action "$target" merged "${action_files:-0}" || true
       echo "Merged $target into $root ($(git apply --numstat "$patch_file" | wc -l | tr -d ' ') files, uncommitted). Worktree removed."
     else
       conflicted="$(printf '%s\n' "$apply_output" | sed -n "s/^Applied patch to '\(.*\)' with conflicts\.$/\1/p")"
@@ -1237,6 +1317,7 @@ if [[ "$action" == merge || "$action" == discard || "$action" == diff ]]; then
       printf '  %s\n' $conflicted >&2
       echo "The worktree stays at $home/$target until you run squad-worker --discard $target." >&2
       exit_status=1
+      [[ -z "$plan_slug" ]] || plan_record_action "$target" merged-conflicts "${action_files:-0}" || true
     fi
     rm -f "$patch_file"
   done
@@ -1407,6 +1488,16 @@ resolve_hierarchy() {
 if early_workspace="$(find_workspace 2>/dev/null)"; then
   resolve_hierarchy "$early_workspace"
 fi
+if [[ -n "$plan_slug" ]] && ! squad_plan_valid_slug "$plan_slug"; then
+  echo "Invalid plan slug: $plan_slug" >&2
+  exit 2
+fi
+apply_current_plan "$early_workspace"
+# A bundle carries its own plan: follow it unless the run names another plan.
+# plan_validate below rejects a bundle without a complete plan.md.
+if [[ -n "$plan_slug" && -z "$plan_argument" && -z "$no_plan_reason" && -n "$early_workspace" ]]; then
+  plan_argument="$early_workspace/.squad/plans/$plan_slug/plan.md"
+fi
 if [[ "$sandbox_flag_set" == *s* && "$sandbox_flag_set" == *n* ]]; then
   echo "--sandbox and --no-sandbox are mutually exclusive" >&2
   exit 2
@@ -1554,12 +1645,15 @@ model_arguments=()
 [[ -z "$model" ]] || model_arguments=(--model "$model")
 
 if [[ -n "$brief_file" ]]; then
+  # The trailing "." keeps the file's final newlines through $(...), so the
+  # bundle's brief copy is byte-identical to what the worker received.
   if [[ "$brief_file" == - ]]; then
-    brief="$(cat)"
+    brief="$(cat && printf '.')"
   else
     [[ -f "$brief_file" && -r "$brief_file" ]] || { echo "Brief file not readable: $brief_file" >&2; exit 2; }
-    brief="$(cat "$brief_file")"
+    brief="$(cat "$brief_file" && printf '.')"
   fi
+  brief="${brief%.}"
 fi
 if [[ -z "${brief//[[:space:]]/}" ]]; then
   echo "The brief is empty; pass --brief or --brief-file" >&2
@@ -1672,6 +1766,46 @@ terminate_engine() {
     kill -TERM "$engine_pid" 2>/dev/null || true
   fi
 }
+# Record a finished run: sub-plan, evidence file, ledger row. Defined before the
+# EXIT trap so an early stop still leaves evidence; every later variable is
+# defaulted because the trap can fire before the run sets them.
+plan_record_run() {
+  local state="$1" exit_code="$2" cost=n/a stat=none files=0 evidence duration=0
+  [[ -n "${plan_directory:-}" && -n "${run_name:-}" && -n "${worker_id:-}" ]] || return 0
+  if [[ -n "${cost_usd:-}" ]]; then cost="\$$cost_usd"; fi
+  if [[ -n "${started_at:-}" ]]; then duration=$(( $(date +%s) - started_at )); fi
+  if [[ -s "${patch_file:-}" ]]; then
+    stat="$(git apply --stat "$patch_file" 2>/dev/null || true)"
+    files="$(git apply --numstat "$patch_file" 2>/dev/null | wc -l | tr -d ' ' || true)"
+  fi
+  [[ -n "$stat" ]] || stat=none
+  evidence="evidence/$run_name.md"
+  if [[ -s "${report_file:-}" ]]; then
+    awk '/^## Sub-plan[[:space:]]*$/ {copy=1} copy && /^## / && $0 !~ /^## Sub-plan[[:space:]]*$/ {exit} copy {print}' \
+      "$report_file" >"$plan_directory/subplans/$run_name.md" 2>/dev/null || true
+  fi
+  [[ -s "$plan_directory/subplans/$run_name.md" ]] || rm -f "$plan_directory/subplans/$run_name.md"
+  {
+    printf '# Evidence %s\n- Worker: %s · %s · role %s · task %s\n- Status: %s (exit %s) · duration %ss · cost %s\n' \
+      "$run_name" "$worker_id" "${engine:-}" "${role:-}" "${task_id:-}" "$state" "$exit_code" "$duration" "$cost"
+    if [[ -n "${worktree_path:-}" ]]; then
+      printf '%s\n' "- Worktree: $worktree_path · branch squad/$worker_id · base ${worktree_base_commit:-}"
+    else
+      printf '%s\n' '- Worktree: none (in place)'
+    fi
+    printf '%s\n' "- Changed files ($files):"
+    if [[ "$stat" == none ]]; then printf '%s\n' '  none'; else printf '%s\n' "$stat" | sed 's/^/  /'; fi
+    printf '## Report\n%s\n## Links\n- Log: %s\n- Report: %s\n- Status: %s\n' \
+      "${report:-(no report)}" "$workspace_root/${log_file:-}" "$workspace_root/${report_file:-}" "$workspace_root/${status_file:-}"
+    [[ -z "${patch_file:-}" ]] || printf '%s\n' "- Patch: $workspace_root/$patch_file"
+  } >"$plan_directory/$evidence"
+  plan_recorded=1
+  plan_ledger "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$worker_id" "$run_name" "${engine:-}" "${actual_model:-${model:-}}" "${role:-}" "$state" "$cost" "${files:-0}" "$evidence"
+  return 0
+}
+
+# Set by plan_record_run; lets the EXIT trap record an aborted run exactly once.
+plan_recorded=0
 finish_run() {
   local exit_status="$1"
   release_resume_claim
@@ -1680,6 +1814,13 @@ finish_run() {
   if [[ -n "$status_file" && -f "$status_file" ]] && grep -qx 'state=running' "$status_file"; then
     stop_reason="${stop_reason:-wrapper exited before finalization (exit $exit_status)}"
     write_status failed "$exit_status"
+  fi
+  # An aborted run (set -e abort, --stop before the engine) still leaves
+  # evidence and a ledger row; the brief exists before the engine starts.
+  if (( plan_recorded == 0 )) && [[ -n "${plan_directory:-}" && -n "${run_name:-}" && -f "$plan_directory/briefs/$run_name.md" ]]; then
+    local _plan_state=failed
+    if [[ "$stop_reason" == "stopped by request" ]]; then _plan_state=stopped; fi
+    plan_record_run "$_plan_state" "$exit_status" || true
   fi
   [[ -z "$prompt_file" ]] || rm -f "$prompt_file"
   squad leave "$worker_id" >/dev/null 2>&1 || true
@@ -1873,6 +2014,9 @@ $questions
 - If something blocks you, stop and explain it in the report instead of guessing.
 - Your final message is the report for $manager_id, at most 15 lines: result, files changed, verification you ran and its outcome, assumptions, open issues."
 fi
+if [[ -n "$plan_slug" ]]; then
+  rules+=$'\n- If you split this task into steps or sub-tasks, put them in your report under a "## Sub-plan" heading (checklist). Put the verification commands you ran and their key output under "## Evidence".'
+fi
 # shellcheck disable=SC2034 # read by lib/engines/*.sh
 prompt="You are $worker_id, a $role worker in a squad led by $manager_id. You run once, without a human at the keyboard.
 ${role_instructions:+
@@ -1911,6 +2055,12 @@ report_file="$output_directory/$run_name.md"
 log_file="$output_directory/$run_name.log"
 status_file="$output_directory/$run_name.status"
 printf '%s\n' "$brief" >"$output_directory/$run_name.brief.md"
+plan_directory=""
+if [[ -n "$plan_slug" ]]; then
+  plan_directory="$workspace_root/.squad/plans/$plan_slug"
+  mkdir -p "$plan_directory/briefs" "$plan_directory/subplans" "$plan_directory/evidence"
+  printf '%s' "$brief" >"$plan_directory/briefs/$run_name.md"
+fi
 plan_snapshot=""
 plan_sha256=""
 plan_task_sha256=""
@@ -2010,6 +2160,7 @@ write_status() {
     else
       printf 'plan=%s\n' "$plan_path"
     fi
+    printf 'plan_bundle=%s\n' "$plan_slug"
     printf 'parent=%s\ndepth=%s\nbudget_tokens=%s\nmax_children=%s\n' \
       "$parent_id" "$depth" "$budget_tokens" "$max_children"
     printf 'timeout_seconds=%s\n' "$timeout_seconds"
@@ -2473,6 +2624,7 @@ if (( status != 0 )) || [[ -z "${report//[[:space:]]/}" ]]; then
   state=failed
   [[ "$stop_reason" == "stopped by request" ]] && state=stopped
   write_status "$state" "$status"
+  plan_record_run "$state" "$status" || true
   report="$(cat "$report_file")"
   if [[ -n "$plan_note" ]]; then printf '%s\n%s\n\n%s\n' "$plan_line" "$plan_note" "$report" >"$report_file"; fi
   message="$worker_id ($engine) ${stop_reason:-failed} on task $task_id (exit status $status). Log: $workspace_root/$log_file. Reassign or rerun the task."
@@ -2623,6 +2775,7 @@ $plan_note}
 
 $report"
 printf '%s\n' "$report" >"$report_file"
+plan_record_run completed 0 || true
 report_summary="$(cap_report_lines "$report_lines" "$workspace_root/$report_file" <"$report_file")"
 escalating_loop=0
 if [[ -n "$loop_max" && "$verify" != pass ]] && (( retry_escalate == 1 )) && squad_worker_next_tier >/dev/null; then
