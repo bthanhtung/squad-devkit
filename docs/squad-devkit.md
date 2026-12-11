@@ -193,11 +193,18 @@ and `squad-devkit --doctor` run the same check; the latter labels it
 `Harness Surface:`.
 
 A Claude Code manager starts workers with `run_in_background` and is notified
-when each one exits. Other managers start workers as detached shell jobs and
-wait with a single `squad receive <id> --wait`, because every worker sends the
-manager a squad message when it finishes or fails. The flags for `agy`,
-`gemini`, `grok`, and `opencode` come from their documentation and have not
-been tested by this repository.
+when each one exits. In Codex, a bare trailing `&` or `nohup` job can die when
+the exec tool returns. On POSIX shells, detach workers with Python
+`subprocess.Popen` using an argv list, `stdin=subprocess.DEVNULL` unless the
+brief needs input, stdout to `.squad/workers/<id>.out`, stderr to
+`subprocess.STDOUT`, and `start_new_session=True`; this opens the live monitor
+before starting the worker engine. If Python detachment is unavailable, keep the
+worker command alive in the exec tool's ongoing session with a short initial
+yield, and keep the manager inbox listener independent. Other managers can start
+workers as detached shell jobs. Wait with a single `squad receive <id> --wait`,
+because every worker sends the manager a squad message when it finishes or
+fails. The flags for `agy`, `gemini`, `grok`, and `opencode` come from their
+documentation and have not been tested by this repository.
 
 ## Run
 
@@ -269,17 +276,19 @@ The manager runs workers like this; you can also run them yourself from the
 project:
 
 ```sh
-squad-worker dev-1 --engine codex --role dev --plan .squad/plans/pager.md --brief-file - <<'BRIEF'
+squad-worker dev-fix-page-count --engine codex --role dev --plan .squad/plans/pager.md --brief-file - <<'BRIEF'
 Fix the off-by-one in src/pager.rs::page_count.
 Files you own: src/pager.rs, tests/pager_test.rs.
 Verify: cargo test pager
 BRIEF
 
-squad-worker doc-1 --engine ccr --role dev --brief 'Document the --json flag in README.md. Files you own: README.md'
-squad-worker test-1 --engine codex --profile medium --role tester --brief-file brief.md
-squad-worker logs-1 --engine codex --role researcher --mcp grafana-logs --brief '...'
-squad-worker scout-1 --role scout --brief 'Locate authentication handlers, callers, and auth tests.'
+squad-worker dev-document-json-flag --engine ccr --role dev --brief 'Document the --json flag in README.md. Files you own: README.md'
+squad-worker test-cover-pagination --engine codex --profile medium --role tester --brief-file brief.md
+squad-worker research-check-prod-logs --engine codex --role researcher --mcp grafana-logs --brief '...'
+squad-worker scout-find-auth-handlers --role scout --brief 'Locate authentication handlers, callers, and auth tests.'
 ```
+
+Use a unique ID for each task in the form `<role-prefix>-<lowercase-kebab-case-task-slug>`; examples include `dev-fix-page-count`, `review-check-contract`, `test-cover-pagination`, `scout-find-auth-handlers`, and `research-check-prod-logs`. Reuse the same ID to retry a task and use those exact IDs in plan dependencies. Explicit CLI and plan IDs remain valid.
 
 Reviewer and scout workers are read-only at the engine level: Claude reviewers drop Edit/Write (`Read,Glob,Grep,Bash`) while Claude scouts get `Read,Glob,Grep` (no Edit/Write/Bash), ccr gets `Read,Glob,Grep`, Codex runs with `--sandbox read-only`, and OpenCode uses its `plan` agent (grok has no read-only mode).
 

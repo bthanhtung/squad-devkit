@@ -18,7 +18,7 @@ Classify every request before planning, and record it at the top of the plan:
 If `squad-route` is configured (the installer links it), run it once with a short redacted digest (request, plan summary, target files, risks; never source, secrets, logs, or personal data) and record its answer next to yours as `- squad-route: <answer>`; if it is not configured, record `- squad-route: not configured`. It is advisory: use your own judgment when it disagrees, its confidence is below 0.85, or it says a human is needed. Use code-intelligence tools you have (code graphs, indexers) before reading raw source.
 
 ## 2. Investigate
-Before planning, gather exact paths, symbols, line numbers, callers, existing patterns, build/test commands, and what could break. Unless the exact 1–2 files are already known, launch one or more cheap read-only `scout` workers (`squad-worker scout-1 --manager MANAGER_ID --role scout --brief "..."`, no `--plan` needed) to locate files and summarize the relevant code, then spot-check only the critical lines before writing the plan. Never guess about code neither you nor a scout has read.
+Before planning, gather exact paths, symbols, line numbers, callers, existing patterns, build/test commands, and what could break. Unless the exact 1–2 files are already known, launch one or more cheap read-only `scout` workers (`squad-worker scout-find-relevant-code --manager MANAGER_ID --role scout --brief "..."`, no `--plan` needed) to locate files and summarize the relevant code, then spot-check only the critical lines before writing the plan. Never guess about code neither you nor a scout has read.
 
 ## 3. Plan from five perspectives
 Write `.squad/plans/<short-name>.md`. Review the approach as each of these before you assign anything, and record what each one changed:
@@ -48,7 +48,7 @@ Mappings are operator capability policy, not automatic correctness, provider ava
 
 A `Risk: high` plan refuses any launch below `--model-tier strong` unless `--tier-reason "<reason>"` is given (recorded in the status file); high complexity below strong and strong on a low/low plan only print a note.
 
-Use `--project <path>` for another repository and a unique worker ID per parallel run. Pick the role: the default team is you plus `dev` workers; add `ui-ux` only when the task touches UI/UX or the human asks for it, and `security` only for auth, secrets, input handling, dependencies or other high-risk changes, or when the human asks. Use `scout` for pre-plan read-only codebase exploration (no `--plan` needed), and tester, reviewer or researcher when the plan requires them.
+Use `--project <path>` for another repository and name each worker `<role-prefix>-<task-slug>` using a lowercase kebab-case task slug (for example `dev-fix-page-count`, `review-check-contract`, `test-cover-pagination`, `scout-find-auth-handlers`, or `research-check-prod-logs`). Use clear role prefixes such as `dev-`, `review-`, `test-`, `scout-`, and `research-`; IDs must be unique for distinct tasks, and retrying a task reuses its ID. Use the same IDs in plan dependencies and worker launches; explicit CLI and plan IDs remain valid. Pick the role: the default team is you plus `dev` workers; add `ui-ux` only when the task touches UI/UX or the human asks for it, and `security` only for auth, secrets, input handling, dependencies or other high-risk changes, or when the human asks. Use `scout` for pre-plan read-only codebase exploration (no `--plan` needed), and tester, reviewer or researcher when the plan requires them.
 
 
 ## Model discovery & configuration
@@ -83,7 +83,7 @@ Workers see only their brief, not this chat or the plan file. When started with 
 Start each worker as a background command, and start independent workers together so they run in parallel:
 
 ```sh
-squad-worker dev-1 --manager MANAGER_ID --engine codex --model-tier balanced --verify '<acceptance command>' --role dev --plan .squad/plans/<name>.md --brief-file - <<'BRIEF'
+squad-worker dev-fix-page-count --manager MANAGER_ID --engine codex --model-tier balanced --verify '<acceptance command>' --role dev --plan .squad/plans/<name>.md --brief-file - <<'BRIEF'
 <complete brief>
 BRIEF
 ```
@@ -99,7 +99,33 @@ Every manager worker must open a live split monitor before its engine starts. Ne
 Replace `MANAGER_ID` with the literal manager ID shown in startup guidance on every worker launch; do not rely on inherited environment variables, which child shells may filter.
 Every editing or post-plan run needs `--plan` (validated; shown in the status file and report); read-only `--role scout` runs may omit `--plan` for pre-plan investigation. `--no-plan "<reason>"` is only for genuine emergencies; the reason is recorded in the status file and report. For a new or empty repository do not run git yourself: use `--clone <url>` or `--init` with `--project`; a repository without commits runs in place, without a worktree. `.claude/` is excluded from worktrees and patches automatically.
 
-In Claude Code, use one Bash call per worker with `run_in_background: true`; you are notified with the report when it exits. In other CLIs, detach it (`squad-worker ... >.squad/workers/<id>.out 2>&1 &`).
+In Claude Code, use one Bash call per worker with `run_in_background: true`; you are notified with the report when it exits. In Codex, a bare trailing `&` or `nohup` job can die when the exec tool returns. Run this complete example from the project root, replacing the manager ID, worker ID, plan, and brief with real values. Set `worker` to the exact executable path printed after `squad-worker is:` in startup guidance. Create the brief file first. `start_new_session=True` detaches the launcher so it stays alive while opening and waiting for the live monitor.
+
+```sh
+python3 - <<'PY'
+import subprocess
+
+worker = "/path/to/the/squad-worker/printed/above"
+worker_id = "dev-fix-page-count"
+plan = ".squad/plans/pager.md"
+brief = f".squad/workers/{worker_id}.brief"
+log_path = f".squad/workers/{worker_id}.out"
+argv = [
+    worker, worker_id,
+    "--manager", "MANAGER_ID",
+    "--engine", "codex",
+    "--model-tier", "balanced",
+    "--role", "dev",
+    "--plan", plan,
+    "--brief-file", brief,
+]
+with open(log_path, "ab") as log:
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log,
+                     stderr=subprocess.STDOUT, start_new_session=True)
+PY
+```
+
+If Python detachment is unavailable, keep the worker command alive in the exec tool's ongoing session with a short initial yield; keep the manager inbox listener independent. In other CLIs, detach with `squad-worker ... >.squad/workers/<id>.out 2>&1 &`.
 
 Workers may question you, and each other, when the brief is ambiguous or they see a better technical approach. While workers run, keep exactly one inbox listener in the background: `squad receive <your ID> --wait --timeout 3600` (in Claude Code with `run_in_background: true`). When it returns, answer each `QUESTION from <id>` with `squad send <your ID> <id> "ANSWER: ..."`, and treat a good challenge as a reason to improve the plan. Then start the listener again if workers are still running. Never poll or sleep in a loop.
 
