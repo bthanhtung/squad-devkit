@@ -39,6 +39,8 @@ source "$script_dir/lib/squad-worker-brief-lint.sh"
 source "$script_dir/lib/squad-jq.sh"
 # shellcheck source=lib/squad-cost.sh
 source "$script_dir/lib/squad-cost.sh"
+# shellcheck source=lib/squad-worker-stats.sh
+source "$script_dir/lib/squad-worker-stats.sh"
 
 launch_directory="$PWD"
 original_arguments=("$@")
@@ -71,6 +73,7 @@ Usage: squad-worker <worker-id> [--engine ENGINE] (--brief TEXT | --brief-file F
        squad-worker --engine-alive <status-file> (exit 0: alive or unknown; 1: dead)
        squad-worker --list
        squad-worker --tree [--json]
+       squad-worker --stats [--since DAYS]
        squad-worker --stop <worker-id|all>
        squad-worker --merge <worker-id> [--project DIR] [--override-review "REASON"]
        squad-worker --diff <worker-id> [--project DIR]
@@ -148,6 +151,9 @@ Options:
                      requires --role sub-manager)
   --list             Show worker runs that are still running
   --tree [--json]    Show worker hierarchy and branch token totals (text or JSON)
+  --stats [--since DAYS]
+                     Show per engine/model outcomes, cost and the top failure
+                     reasons from finished runs in this workspace
   --stop ID|all      Stop a running worker (or all of them); it reports to the manager
   --merge ID         Apply a worker's worktree changes to the project (three-way;
                      conflicts are left as markers) and remove the worktree
@@ -261,6 +267,7 @@ depth=1
 budget_tokens=""
 max_children=""
 tree_json=0
+stats_since_days=""
 prompt_file=""
 id_pattern='^[A-Za-z0-9][A-Za-z0-9._-]*$'
 # Collapses a free-text reason to one trimmed line of at most 200 characters and
@@ -277,7 +284,7 @@ one_line_reason() {
 while (( $# > 0 )); do
   case "$1" in --models|--engine|--project) ;; *) catalog_incompatible=1 ;; esac
   case "$1" in
-    --run-plan|--jobs|--retry|--max-launches|--plan-task|--resume|--engine-alive|--engine|--role|--title|--brief|--brief-file|--profile|--model|--model-tier|--mcp|--manager|--project|--timeout|--stop|--merge|--discard|--diff|--plan|--no-plan|--plan-bundle|--clone|--override-review|--own|--parent|--budget-tokens|--max-children|--tier-reason|--skip-plan-review|--verify|--gate|--expect-file|--loop)
+    --run-plan|--jobs|--retry|--max-launches|--plan-task|--resume|--engine-alive|--engine|--role|--title|--brief|--brief-file|--profile|--model|--model-tier|--mcp|--manager|--project|--timeout|--stop|--merge|--discard|--diff|--plan|--no-plan|--plan-bundle|--clone|--override-review|--own|--parent|--budget-tokens|--max-children|--tier-reason|--skip-plan-review|--verify|--gate|--expect-file|--loop|--since)
       if (( $# < 2 )) || [[ -z "$2" ]]; then
         echo "Missing value for $1" >&2
         exit 2
@@ -313,6 +320,7 @@ while (( $# > 0 )); do
           case "$2" in /*|..|../*|*/..|*/../*|*$'\n'*|*,*|*:*) echo "Invalid expect-file: $2" >&2; exit 2 ;; esac
           expect_paths+=("$2"); expect_count=$((expect_count + 1)) ;;
         --loop) loop_max="$2" ;;
+        --since) stats_since_days="$2" ;;
         --mcp) keep_mcp+=("$2") ;;
         --manager) manager_id="$2"; required_split=1; manager_flag_set=1 ;;
         --plan) plan_argument="$2" ;;
@@ -358,6 +366,7 @@ while (( $# > 0 )); do
     --models) models=1 ;;
     --list) action=list ;;
     --tree) action=tree ;;
+    --stats) action=stats ;;
     --json) tree_json=1 ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -423,6 +432,16 @@ fi
 if (( tree_json == 1 )) && [[ "$action" != tree ]]; then
   echo "--json only applies to --tree" >&2
   exit 2
+fi
+if [[ -n "$stats_since_days" ]]; then
+  if [[ "$action" != stats ]]; then
+    echo "--since only applies to --stats" >&2
+    exit 2
+  fi
+  if [[ ! "$stats_since_days" =~ ^[0-9]+$ ]] || (( ${#stats_since_days} > 5 )); then
+    echo "Invalid --since value" >&2
+    exit 2
+  fi
 fi
 if [[ -n "$budget_tokens" || -n "$max_children" ]] && [[ "$role" != sub-manager ]]; then
   echo "--budget-tokens/--max-children need --role sub-manager" >&2
@@ -508,6 +527,11 @@ if (( models == 1 )); then
   fi
   squad_worker_model_catalog ${catalog_engines[@]+"${catalog_engines[@]}"}
   exit $?
+fi
+
+if [[ "$action" == stats ]]; then
+  worker_stats_report "$(worker_stats_workspace)" "$stats_since_days"
+  exit 0
 fi
 
 
