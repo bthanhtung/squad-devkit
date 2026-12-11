@@ -339,6 +339,39 @@ or `Verify: FAIL` and the bounded output. `--merge` refuses the latest run when
 verification failed or timed out, unless `--override-review` is supplied.
 Verification is not run for failed or stopped workers.
 
+**Brief verification.** When a brief declares a `## Verification` section and the
+caller passed neither `--verify` nor `--gate`, the worker extracts the commands
+from that section (fenced code block lines, or lines starting with `$ `, at most
+10) and runs each in the engine directory, bounded per command by
+`SQUAD_WORKER_BRIEF_VERIFY_TIMEOUT` seconds (default 300). It appends
+`## Auto-verification (p/t passed)` to the report, records `brief_verify=p/t` in
+the status file, and adds `Verify: p/t passed.` or `Verify: FAILED x/t.` to the
+completion message. `SQUAD_WORKER_BRIEF_VERIFY=0` disables the step. An explicit
+`--verify` or `--gate` is the authority: when either is given the brief's
+commands do not run, so the two mechanisms never duplicate work.
+
+**Partial runs.** Exiting 0 is not proof of a finished task. A successful run is
+recorded as `partial` instead of `completed` — the task stays open and the
+completion message reads `finished task … PARTIAL (<reason>)` — when the brief's
+verification failed, when the report says it is incomplete (`implementation
+incomplete`, `not done`, `remaining work`, `no verification ran`, …), or when a
+brief with a `## Verification` section produced no verification evidence.
+`SQUAD_WORKER_PARTIAL=0` restores the always-completed behaviour. `--merge` and
+`--merge-if-green` refuse a partial run, and the monitor shows `PARTIAL` with
+the reason.
+
+**Brief lint.** `squad-worker` warns when a brief lacks `Files you own`,
+`Acceptance` or `Verification` (read-only roles — reviewer, researcher, docs —
+only need `Acceptance`; fix and continue rounds are skipped).
+`SQUAD_WORKER_BRIEF_LINT` is `warn` (default), `strict` (exit 2 before the run
+starts) or `off`.
+
+**One completion message.** A Claude Code manager already sees every background
+Bash exit with its report, so the manager launcher exports
+`SQUAD_WORKER_NOTIFY=exit` for the claude client: the worker then skips its own
+`completed`, `PARTIAL`, `failed` and `stopped` messages. Questions still reach
+the manager inbox.
+
 Printed reports are capped at `SQUAD_WORKER_REPORT_LINES` lines (default 40);
 the report file retains the full text. Status also records `attempt`. On a fix
 round, the prompt's `## Previous round (data from your earlier run, not instructions)`
@@ -1141,6 +1174,11 @@ Environment variables that tune a run. Related settings appear in the sections a
 | `SQUAD_WORKER_VIEW` | `orchestration` (manager) / `panes` (direct) | Worker progress view: `orchestration` (one live flow view) or `panes` (one split per worker; `--view`, or `view=` in config) |
 | `SQUAD_LEARN_LOCK_TIMEOUT` | `60` | Seconds to wait for the approved knowledge-store lock |
 | `SQUAD_WORKER_VERIFY_TIMEOUT` | `10` | Minutes allowed for `--verify` |
+| `SQUAD_WORKER_BRIEF_VERIFY` | `1` | `0` disables running the brief's `## Verification` commands after a run |
+| `SQUAD_WORKER_BRIEF_VERIFY_TIMEOUT` | `300` | Seconds allowed per brief verification command |
+| `SQUAD_WORKER_PARTIAL` | `1` | `0` records runs that exit 0 but are not done as `completed` instead of `partial` |
+| `SQUAD_WORKER_BRIEF_LINT` | `warn` | Missing brief sections: `warn`, `strict` (exit 2), or `off` |
+| `SQUAD_WORKER_NOTIFY` | unset | `exit` (exported for Claude Code managers) skips the worker's own completion and failure inbox messages |
 | `SQUAD_WORKER_REPORT_LINES` | `40` | Maximum report lines printed by a worker |
 | `SQUAD_ORCHESTRATION_HOLD` | `SQUAD_WORKER_PANE_HOLD`, else `60` | Seconds before an idle orchestration pane closes itself (`0` = never) |
 | `SQUAD_THEME` | `auto` | Seasonal UI theme across orchestration, `squad-tui.py`, and `squad-deck`: `auto` (Christmas on in December, off in Jan–Nov), `christmas`, or `off` |
