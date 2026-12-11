@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Never reach a real terminal from a test.
+unset SQUAD_DEVKIT_GHOSTTY_TERMINAL GHOSTTY_SURFACE_ID WEZTERM_PANE KITTY_WINDOW_ID ZELLIJ TMUX TMUX_PANE \
+  HERDR_PANE_ID HERDR_ENV ITERM_SESSION_ID ORCA_PANE_KEY SQUAD_DEVKIT_ORCA_TERMINAL
+export SQUAD_DEVKIT_NOTIFY=0
 
 trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
@@ -33,7 +37,6 @@ export HOME="$tmp/home"
 export XDG_CONFIG_HOME="$HOME/.config"
 export SQUAD_DEVKIT_CONFIG="$HOME/.config/squad-devkit/config"
 export TERM_PROGRAM=test-terminal
-export SQUAD_DEVKIT_NOTIFY=0
 mkdir -p "$HOME/.config/squad-devkit" "$tmp/bin" "$tmp/ws"
 
 # Fake engines and minimal tools so tests run offline with zero model calls.
@@ -81,7 +84,9 @@ cat >"$tmp/bin/herdr" <<'EOF'
 if [[ "${1:-} ${2:-}" == 'pane split' ]]; then
   printf '{"result":{"pane":{"pane_id":"w1:p2","focused":false}}}\n'
 elif [[ "${1:-} ${2:-}" == 'pane run' ]]; then
-  bash -c "$4" >/dev/null 2>&1 &
+  # Do not run the pane command: it ends by closing its pane with `herdr`, and a
+  # background job outliving this test would resolve that against a real herdr.
+  :
 fi
 EOF
 chmod +x "$tmp/bin/"*

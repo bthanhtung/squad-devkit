@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Isolated fake-CLI smoke test for scripts/squad-tokeneconomizer.sh and doctor integration.
 set -euo pipefail
+# Never reach a real terminal from a test.
+unset SQUAD_DEVKIT_GHOSTTY_TERMINAL GHOSTTY_SURFACE_ID WEZTERM_PANE KITTY_WINDOW_ID ZELLIJ TMUX TMUX_PANE \
+  HERDR_PANE_ID HERDR_ENV ITERM_SESSION_ID ORCA_PANE_KEY SQUAD_DEVKIT_ORCA_TERMINAL
+export SQUAD_DEVKIT_NOTIFY=0
 
 unset HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE
 unset SQUAD_DEVKIT_ORCA_TERMINAL ORCA_PANE_KEY ORCA_CLI_COMMAND ORCA_DEV_REPO_ROOT

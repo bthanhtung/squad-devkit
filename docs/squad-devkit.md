@@ -944,6 +944,16 @@ tmux, Herdr desktop (local spaces), Herdr TUI, and Ghostty are tested end to end
 the Orca, WezTerm, Kitty, iTerm2, Zellij, and dashboard paths follow
 each terminal's documented API and are covered by tests with stand-in commands.
 
+Each manager keeps at most `SQUAD_WORKER_MAX_PANES` monitor panes (default 4);
+further workers run without a pane and print why (`squad-monitor --all` still
+shows them), and no dashboard window opens either. The first monitor opens
+a column beside the manager (Herdr keeps 60% of the tab for the manager: `pane
+split --ratio` is the original pane's share) and later monitors stack inside
+that column only, splitting the largest pane while both halves keep at least
+`SQUAD_WORKER_PANE_MIN_ROWS` rows (default 8); a split that would leave a pane
+smaller than that is refused. Herdr, WezTerm, and Kitty panes close themselves
+when their monitor exits, so finished runs leave no dead pane behind.
+
 A pane never redraws the whole screen, so it does not flicker. The header
 prints once, each event is appended as it happens, and only the bottom status
 line is rewritten in place:
@@ -965,9 +975,11 @@ shows elapsed time, calls, failures, changed files, turns, and the command in
 progress. When the run ends, the pane prints a summary
 (`✓ COMPLETED in 01:58 · 4 calls · 1 failed · 1 file changed · tokens in 39,760 (cached 7,424) · out 106`),
 the merge command for worktree runs, and the start of the report, then counts
-down and closes 60 seconds later (Enter closes it at once). Codex reports
-tokens when the run finishes; claude-code-router does not report them. Set
-`SQUAD_WORKER_PANE_HOLD=<seconds>` to change the delay, or
+down on one line and closes 60 seconds later (any key closes it at once). Codex
+reports tokens when the run finishes; claude-code-router does not report them.
+Set `SQUAD_WORKER_PANE_LINGER=<seconds>` to change the delay for any monitor
+(`0` closes at once, `-1` waits for Enter); `SQUAD_WORKER_PANE_HOLD` is the older
+name for the same setting and stays the default for worker-launched panes. Set
 `SQUAD_WORKER_PANES=0` to open no panes for standalone workers; manager workers fail. A run whose worker process ended
 without updating its status shows as LOST.
 
@@ -1227,7 +1239,10 @@ Environment variables that tune a run. Related settings appear in the sections a
 | `SQUAD_THEME` | `auto` | Seasonal UI theme across orchestration, `squad-tui.py`, and `squad-deck`: `auto` (Christmas on in December, off in Jan–Nov), `christmas`, or `off` |
 | `SQUAD_DEVKIT_TELEGRAM` | `1` (when paired) | `0` disables [Telegram remote](#telegram-remote) for a session |
 | `SQUAD_TELEGRAM_HERDR_DISCOVER` | `1` | `0` disables auto-discovery of non-squad agents running in `herdr` |
-| `SQUAD_WORKER_PANE_HOLD` | `60` | Seconds a finished monitor pane stays open (`panes` view) |
+| `SQUAD_WORKER_PANE_HOLD` | `60` | Older name for the linger delay of a finished monitor pane (`panes` view), and the default for `SQUAD_ORCHESTRATION_HOLD` |
+| `SQUAD_WORKER_PANE_LINGER` | `SQUAD_WORKER_PANE_HOLD`, else `15` | Seconds a finished monitor pane stays open; any key closes during the countdown, `0` closes at once, `-1` waits for Enter |
+| `SQUAD_WORKER_MAX_PANES` | `4` | Maximum live monitor panes per manager; further workers run unpaned |
+| `SQUAD_WORKER_PANE_MIN_ROWS` | `8` | Minimum rows a pane must keep when a monitor is stacked into it |
 | `SQUAD_WORKER_WORKTREE` | `auto` | `0` disables git worktree isolation |
 | `SQUAD_WORKER_SANDBOX` | `1` | `0` disables engine sandbox (Codex and Claude workers) |
 | `SQUAD_DEVKIT_ROUTER_URL` | unset | Optional advisory triage router for `squad-route` |

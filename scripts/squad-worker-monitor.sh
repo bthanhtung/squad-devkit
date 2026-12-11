@@ -33,8 +33,10 @@ label as JSON for claude-hud --extra-cmd (plain text with --text): running
 workers and the tokens that workers on other engines processed instead of
 Claude (since SQUAD_DEVKIT_SESSION_START when set).
 
-Environment: SQUAD_WORKER_PANE_HOLD=N closes a finished run's pane after N
-seconds (default: wait for Enter). NO_COLOR (any value) turns colour off;
+Environment: SQUAD_WORKER_PANE_LINGER=N closes a finished run's pane after N
+seconds (default: 15; 0 closes at once and -1 waits for Enter, and any key
+closes during the countdown). SQUAD_WORKER_PANE_HOLD is the older name for the
+same setting. NO_COLOR (any value) turns colour off;
 TERM=dumb also turns off cursor movement. SQUAD_ASCII=1 draws with ASCII only,
 which is also the default when the locale is not UTF-8.
 EOF
@@ -145,7 +147,7 @@ else
   bold='' dim='' green='' red='' yellow='' cyan='' reset=''
 fi
 clear_line=''
-(( interactive == 1 && dumb == 0 )) && clear_line=$'\r\033[2K'
+(( interactive == 1 && dumb == 0 )) && clear_line=$'\r\033[K'
 
 # ASCII glyphs when the locale cannot show UTF-8 (or SQUAD_ASCII=1).
 ascii=0
@@ -168,10 +170,10 @@ fi
 update_width() {
   columns="${COLUMNS:-}"
   [[ "$columns" =~ ^[1-9][0-9]{0,3}$ ]] || columns="$(tput cols 2>/dev/null || true)"
-  [[ "$columns" =~ ^[1-9][0-9]{0,3}$ ]] || columns=100
+  [[ "$columns" =~ ^[1-9][0-9]{0,3}$ ]] || columns=80
   line_width=$(( columns > 1 ? columns - 1 : 1 ))
 }
-columns=100 line_width=99
+columns=80 line_width=79
 update_width
 
 # The ASCII stand-in for a code point (empty for a combining mark).
@@ -775,25 +777,34 @@ if (( interactive == 1 && dumb == 0 )); then
 fi
 watch_run "$status_file"
 (( once == 1 )) && exit 0
-hold="${SQUAD_WORKER_PANE_HOLD:-}"
 update_width
-if [[ "$hold" =~ ^[0-9]{1,6}$ ]]; then
-  hold=$(( 10#$hold ))
-  if [[ -n "$clear_line" ]]; then
-    for (( remaining = hold; remaining > 0; remaining-- )); do
-      fit_text "Closing in ${remaining}s $g_dot press Enter to close now" "$line_width"
-      printf '%s%s%s%s' "$clear_line" "$dim" "$REPLY" "$reset"
-      read -r -t 1 _ 2>/dev/null && break
-    done
-    printf '%s' "$clear_line"
-  elif (( hold > 0 )); then
-    # No countdown without cursor movement: one line, then wait.
-    fit_text "Closing in ${hold}s $g_dot press Enter to close now" "$line_width"
-    printf '%s\n' "$REPLY"
-    read -r -t "$hold" _ 2>/dev/null || true
-  fi
-else
+# A finished pane closes on its own so dead panes do not pile up; -1 keeps the
+# wait-for-Enter behaviour and 0 leaves at once.
+hold="${SQUAD_WORKER_PANE_LINGER:-${SQUAD_WORKER_PANE_HOLD:-15}}"
+case "$hold" in
+  -1) ;;
+  *)
+    if [[ "$hold" =~ ^[0-9]{1,6}$ ]]; then hold=$(( 10#$hold )); else hold=15; fi
+    ;;
+esac
+if (( hold < 0 )); then
   fit_text "Press Enter to close this pane." "$line_width"
   printf '\n%s%s%s' "$dim" "$REPLY" "$reset"
   read -r _ || true
+elif (( hold > 0 )); then
+  if [[ -n "$clear_line" ]]; then
+    # One line redrawn in place, cut to the pane width so it never wraps into a
+    # new line per second; any key closes the pane at once.
+    for (( remaining = hold; remaining > 0; remaining-- )); do
+      fit_text "Closing in ${remaining}s $g_dot press any key to close" "$line_width"
+      printf '%s%s%s%s' "$clear_line" "$dim" "$REPLY" "$reset"
+      read -r -n 1 -t 1 _ 2>/dev/null && break
+    done
+    printf '%s' "$clear_line"
+  else
+    # No countdown without cursor movement: one line, then wait.
+    fit_text "Closing in ${hold}s $g_dot press any key to close" "$line_width"
+    printf '%s\n' "$REPLY"
+    read -r -n 1 -t "$hold" _ 2>/dev/null || true
+  fi
 fi
