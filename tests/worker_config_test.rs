@@ -2,7 +2,7 @@
 use assert_cmd::Command;
 #[cfg(unix)]
 use predicates::prelude::*;
-use squad::worker_config::{parse_codex_models, parse_config};
+use squad::worker_config::{parse_agy_efforts, parse_agy_models, parse_codex_models, parse_config};
 #[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
@@ -27,6 +27,19 @@ fn validates_saved_selections_and_discovered_models() {
     }
     assert!(parse_config(r#"{"version":2,"engines":{}}"#).is_err());
     assert!(parse_config(r#"{"version":1,"engines":{"ccr":{}}}"#).is_err());
+    assert!(parse_config(
+        r#"{"version":1,"engines":{"agy":{"fast":{"model":"m","effort":"high"}}}}"#
+    )
+    .is_ok());
+    assert!(parse_agy_models("broken output").is_err());
+    let agy_models =
+        parse_agy_models("fixture-id\tFriendly fixture\nfixture-id\tDuplicate\n").unwrap();
+    assert_eq!(agy_models.len(), 1);
+    assert_eq!(agy_models[0].name, "Friendly fixture");
+    assert_eq!(
+        parse_agy_efforts("  --effort  Reasoning effort (low|high)"),
+        vec!["low", "high"]
+    );
     let catalog = serde_json::json!({"models":[
         {"slug":"fixture-id","display_name":"Friendly fixture","visibility":"list"},
         {"slug":"fixture-id","display_name":"Duplicate","visibility":"list"},
@@ -344,7 +357,7 @@ fn noninteractive_config_requires_confirmation_and_merges_validated_tiers() {
     let list: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(list["engines"]["claude"]["stale"], true);
     assert_eq!(list["engines"]["codex"]["stale"], false);
-    assert_eq!(list["engines"].as_object().unwrap().len(), 4);
+    assert_eq!(list["engines"].as_object().unwrap().len(), 5);
     f.command()
         .args(set)
         .args(["--yes", "--global"])

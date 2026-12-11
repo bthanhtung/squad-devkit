@@ -95,6 +95,7 @@ fi
 if [[ -n "${FAKE_PLAIN_SLEEP:-}" ]]; then sleep "$FAKE_PLAIN_SLEEP"; fi
 echo 'Done. Files: none. Verification: ok.'
 EOF
+sed 's/^printf .grok:/printf '"'"'agy:/' "$test_bin/grok" >"$test_bin/agy"
 sed 's/^printf .grok:/printf '"'"'gemini:/' "$test_bin/grok" >"$test_bin/gemini"
 cat >"$test_bin/opencode" <<'EOF'
 #!/usr/bin/env bash
@@ -121,7 +122,7 @@ squad join manager --role manager-devkit --client claude --protocol-version 2 >/
 worker="$repo_root/scripts/squad-worker.sh"
 
 # Model selection crosses the CLI boundary, not just the status display.
-for engine in codex claude opencode grok; do
+for engine in codex claude opencode grok agy; do
   key="SQUAD_WORKER_$(printf '%s' "$engine" | tr '[:lower:]' '[:upper:]')_MODEL"
   for selection in override environment default; do
     expected=env-choice
@@ -751,7 +752,7 @@ printf 'worker=live-1\nengine=codex\nprofile=high\nrole=dev\ntitle=Live run\ntas
   printf 'All good.\n' >"$flicker/run.md"
   printf 'state=completed\nfinished=%s\n' "$(date +%s)" >>"$flicker/run.status"
 ) &
-monitor_command="SQUAD_WORKER_PANE_HOLD=1 COLUMNS=80 $repo_root/scripts/squad-worker-monitor.sh $flicker/run.status"
+monitor_command="TERM=xterm-256color SQUAD_WORKER_PANE_HOLD=1 COLUMNS=80 $repo_root/scripts/squad-worker-monitor.sh $flicker/run.status"
 if script --version >/dev/null 2>&1; then
   script -q -c "$monitor_command" "$flicker/tty" </dev/null >/dev/null 2>&1
 else
@@ -772,7 +773,7 @@ visible="$(LC_ALL=C sed -e "s/$(printf '\033')\\[[0-9;?]*[A-Za-z]//g" "$flicker/
 probe_workspace="$temp_directory/client-probe"
 mkdir -p "$probe_workspace"
 (cd "$probe_workspace" && squad init >/dev/null)
-for engine in grok ccr claude codex opencode; do
+for engine in grok agy ccr claude codex opencode; do
   expected="$engine"
   if ! (cd "$probe_workspace" && squad join "probe-$engine" --client "$engine" >/dev/null 2>&1); then
     case "$engine" in
@@ -785,11 +786,6 @@ for engine in grok ccr claude codex opencode; do
 done
 [[ "$("$worker" w --engine gemini --brief x 2>&1 || true)" == *'Unknown engine'* ]] || fail
 [[ "$("$worker" w --engine bogus --brief x 2>&1 || true)" == *'Unknown engine'* ]] || fail
-# agy was removed as a worker engine (it stays a manager).
-agy_status=0
-agy_output="$("$worker" w --engine agy --brief x 2>&1)" || agy_status=$?
-[[ "$agy_status" == 2 && "$agy_output" == *'agy can no longer run as a worker'* ]] || fail
-
 # The stall watchdog also covers engines that print the report on stdout.
 # shellcheck disable=SC2043 # one engine today; the loop body is per-engine.
 for engine in grok; do

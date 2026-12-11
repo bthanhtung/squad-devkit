@@ -314,13 +314,14 @@ grep -q 'plan rejected' "$SQUAD_SM_REPORT" || fail "expected plan rejected"
 grep -q 'disallowed engine claude' "$SQUAD_SM_REPORT" || fail "expected disallowed engine claude error"
 grep -q 'must not contain \.\.' "$SQUAD_SM_REPORT" || fail "expected .. path error"
 
-# 10. agy is no longer an allowed child engine; omitted engine/model default to opencode with no --model.
-setup_case agy_child_rejected
+# 10. agy is an allowed child engine; omitted engine/model default to opencode with no --model.
+setup_case agy_child_allowed
 export FAKE_PLAN_RESPONSE='{"children":[
   {"id":"c1","role":"dev","engine":"agy","owns":["src/api/1.ts"],"brief":"agy child"}
 ],"notes":"agy"}'
-if "$driver" >/dev/null 2>&1; then fail "expected exit 1 for an agy child"; fi
-grep -q 'disallowed engine agy' "$SQUAD_SM_REPORT" || fail "expected disallowed engine agy error"
+export FAKE_REVIEW_RESPONSE='{"verdict":"pass","fixes":[],"summary":"ok"}'
+"$driver" >/dev/null || fail "driver failed for an agy child"
+grep -q '^c1 .*--engine agy --role dev ' "$FAKE_STATE_DIR/worker_calls.log" || fail "expected agy child launch"
 
 setup_case child_defaults
 export FAKE_PLAN_RESPONSE='{"children":[
@@ -331,10 +332,10 @@ export FAKE_REVIEW_RESPONSE='{"verdict":"pass","fixes":[],"summary":"ok"}'
 grep -q '^d1 .*--engine opencode --role dev ' "$FAKE_STATE_DIR/worker_calls.log" || fail "child did not default to opencode"
 if grep -q -- '--model' "$FAKE_STATE_DIR/worker_calls.log"; then fail "default child must not pass a hard-coded --model"; fi
 
-# 11. agy is not a sub-manager engine either.
-setup_case agy_engine_rejected
-export SQUAD_SM_ENGINE="agy"
-if "$driver" >/dev/null 2>"$case_dir/stderr.txt"; then fail "expected agy sub-manager engine to be rejected"; fi
-grep -q 'unsupported SQUAD_SM_ENGINE: agy' "$case_dir/stderr.txt" || grep -q 'unsupported SQUAD_SM_ENGINE: agy' "$SQUAD_SM_REPORT" 2>/dev/null || fail "missing unsupported engine message"
+# 11. agy is also an allowed sub-manager engine (while unknown engines are rejected).
+setup_case bad_engine_rejected
+export SQUAD_SM_ENGINE="bogus"
+if "$driver" >/dev/null 2>"$case_dir/stderr.txt"; then fail "expected bogus sub-manager engine to be rejected"; fi
+grep -q 'unsupported SQUAD_SM_ENGINE: bogus' "$case_dir/stderr.txt" || grep -q 'unsupported SQUAD_SM_ENGINE: bogus' "$SQUAD_SM_REPORT" 2>/dev/null || fail "missing unsupported engine message"
 
 echo "PASS: squad-submanager smoke tests"

@@ -76,7 +76,7 @@ For larger features spanning multiple domains (e.g. `src/api/` and `src/web/`), 
 |---|---|
 | `squad-devkit` | Picks the manager CLI and the workspace, then starts the manager with its role prompt (`templates/devkit/manager-devkit.md`). |
 | Manager | Triages, plans from five perspectives, briefs workers, verifies every result, and reports to you. It never edits project files: a guard hook blocks edits outside `.squad/` and blocks commit or push without your approval. |
-| `squad-worker` | Validates the plan, creates the worktree, starts an engine adapter (`scripts/lib/engines/`: claude, codex, opencode, grok), enforces time limits and file ownership, and merges on request. |
+| `squad-worker` | Validates the plan, creates the worktree, starts an engine adapter (`scripts/lib/engines/`: claude, codex, opencode, grok, agy), enforces time limits and file ownership, and merges on request. |
 | `squad` | A small Rust binary that serves as the message bus and task store (`.squad/messages.db`). Workers report, ask and answer through it. |
 | Orchestration pane | Live view of every worker's status and its conversation with the manager. It closes itself when the work is done. |
 
@@ -86,7 +86,7 @@ For larger features spanning multiple domains (e.g. `src/api/` and `src/web/`), 
 |---|---|---|
 | `claude` | highest | Work that must be right the first time; `haiku` by default, `sonnet` for complex or high-risk work, `opus` for the hardest |
 | `codex` | high | Normal implementation, debugging, and tests; the only engine with MCP access |
-| `opencode`, `grok` | medium | Low-risk implementation or a second opinion (experimental) |
+| `opencode`, `grok`, `agy` | medium | Low-risk implementation or a second opinion (experimental) |
 
 The manager runs workers for you. You can also run them yourself:
 

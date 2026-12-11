@@ -19,7 +19,7 @@ source "$root/scripts/lib/squad-engine.sh"
 require_command() { command -v "$1" >/dev/null 2>&1 || { echo "Missing command: $1" >&2; exit 1; }; }
 
 # Every adapter loads and defines the four protocol functions.
-for name in claude codex opencode grok ccr; do
+for name in claude codex opencode grok agy ccr; do
   squad_engine_load "$name" || fail
   [[ "$squad_engine_loaded" == "$name" ]] || fail
   for function in check_deps build_command run_and_extract_report reported_models; do
@@ -31,7 +31,7 @@ done
 printf 'touch %q\n' "$tmp/sourced" >"$tmp/evil.sh"
 for name in gemini '' "../../../../../../$tmp/evil" 'claude/../codex' 'CLAUDE'; do
   if squad_engine_load "$name" 2>"$tmp/error"; then fail; fi
-  grep -q '^Unknown engine: .* (use claude, codex, opencode, grok, or ccr)$' "$tmp/error" || fail
+  grep -q '^Unknown engine: .* (use claude, codex, opencode, grok, agy, or ccr)$' "$tmp/error" || fail
 done
 [[ ! -e "$tmp/sourced" ]] || fail
 if squad_engine eval true 2>/dev/null; then fail; fi
@@ -199,9 +199,22 @@ role=reviewer squad_engine build_command || fail
 role=scout squad_engine build_command || fail
 [[ "${engine_command[*]}" == *'--tools Read,Glob,Grep --allowedTools Read,Glob,Grep'* ]] || fail
 
+# AGY: sandbox + allowlist by default, --mode plan for reviewer/scout, YOLO skips sandbox.
+squad_engine_load agy
+plan_path="$tmp/plan.md" squad_engine build_command || fail
+[[ "${engine_command[*]}" == *"agy -p do the task --mode accept-edits --output-format stream-json --sandbox --settings "*'"command(*)"'*"read_file($tmp/plan.md)"*"--model opus"* ]] || fail
+yolo=1 squad_engine build_command || fail
+[[ "${engine_command[*]}" == 'agy -p do the task --mode accept-edits --output-format stream-json --dangerously-skip-permissions --model opus' ]] || fail
+role=reviewer squad_engine build_command || fail
+[[ "${engine_command[*]}" == *'--mode plan'* ]] || fail
+role=scout squad_engine build_command || fail
+[[ "${engine_command[*]}" == *'--mode plan'* ]] || fail
+model_effort=high squad_engine build_command || fail
+[[ "${engine_command[*]}" == *'--effort high --model opus'* ]] || fail
+
 # Claude-shaped streams name their models; codex events do not.
 printf '%s\n' '{"type":"assistant","message":{"model":"m-one"}}' '{"type":"result","result":"done","modelUsage":{"m-two":{}}}' >"$tmp/events"
-for name in claude ccr; do
+for name in claude ccr agy; do
   squad_engine_load "$name"
   [[ "$(squad_engine reported_models "$tmp/events")" == m-one,m-two ]] || fail
   [[ "$(squad_worker_reported_models "$name" "$tmp/events")" == m-one,m-two ]] || fail
@@ -214,10 +227,9 @@ squad_engine_stream_report
 
 # The worker CLI keeps its unknown-engine error and exit status.
 if env -u SQUAD_MANAGER_ID -u SQUAD_DEVKIT_YOLO "$root/scripts/squad-worker.sh" w --engine ../claude --no-plan test --brief x 2>"$tmp/error"; then fail; else [[ $? == 2 ]] || fail; fi
-[[ "$(cat "$tmp/error")" == 'Unknown engine: ../claude (use claude, codex, opencode, grok, or ccr)' ]] || fail
+[[ "$(cat "$tmp/error")" == 'Unknown engine: ../claude (use claude, codex, opencode, grok, agy, or ccr)' ]] || fail
 
 # Monitor: each engine parses only its own stream format; no engine parses all.
-# agy is no longer a worker, but its old run logs still display (agy:2 below).
 mkdir -p "$tmp/mon/.squad/workers"
 monitor_log="$tmp/mon/.squad/workers/run.log"
 printf '%s\n' \

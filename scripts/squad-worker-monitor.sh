@@ -594,10 +594,10 @@ frame_lines() {
 }
 
 render_indexed() {
-  local rows="$1" worker engine role state started finished pid tokens title profile requested model_source actual tier calls log summary label
+  local rows="$1" worker engine role state started finished pid tokens title profile requested model_source actual tier calls configured configured_source log summary label
   local elapsed now
   now="$(date +%s)"
-  while IFS='|' read -r worker engine role state started finished pid tokens title profile requested model_source actual tier calls log; do
+  while IFS='|' read -r worker engine role state started finished pid tokens title profile requested model_source actual tier calls configured configured_source log; do
     [[ -n "$worker" ]] || continue
     if [[ "$state" == running && -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then state=lost; fi
     elapsed=$(( ${finished:-$now} - ${started:-$now} ))
@@ -607,6 +607,7 @@ render_indexed() {
     table_row "$worker" "$engine" "$role" "$state" "$(format_duration "$elapsed")" "${calls:-0}" "$tokens" "$title"
     frame+="$REPLY"$'\n'
     label="requested=${requested:-default} source=${model_source:-unknown} actual=${actual:-unknown}"
+    [[ "$engine" != agy ]] || label+=" configured=${configured:-unknown} configured_source=${configured_source:-unknown}"
     [[ -z "$tier" ]] || label+=" tier=$tier"
     [[ -z "$profile" ]] || label+=" profile=$profile"
     frame_lines "$label"
@@ -615,7 +616,7 @@ render_indexed() {
   done < <(printf '%s' "$rows" | squad_jq -r '.[] | [ .worker_id, .engine, .details.role, .state,
     .details.started, .details.finished, .details.pid,
     (if (.metrics.tokens_in // .tokens_in) == null and (.metrics.tokens_out // .tokens_out) == null then "null" else ((.metrics.tokens_in // .tokens_in // 0) + (.metrics.tokens_out // .tokens_out // 0) | tostring) end),
-    .details.title, .details.profile, (.details.requested_model // .details.model), .details.model_source, .details.actual_model, .details.model_tier, (.metrics.calls // 0), .details.log ]
+    .details.title, .details.profile, (.details.requested_model // .details.model), .details.model_source, .details.actual_model, .details.model_tier, (.metrics.calls // 0), .details.configured_model, .details.configured_model_source, .details.log ]
     | map((. // "") | tostring | gsub("[|\\r\\n]"; " ")) | join("|")')
 }
 

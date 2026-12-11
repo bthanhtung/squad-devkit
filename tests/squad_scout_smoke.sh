@@ -317,8 +317,8 @@ expect_exit 2 'SQUAD_WORKER_SCOUT_MODEL requires SQUAD_WORKER_SCOUT_ENGINE' \
 expect_exit 2 'SQUAD_WORKER_SCOUT_MODEL requires SQUAD_WORKER_SCOUT_ENGINE' \
   env SQUAD_WORKER_SCOUT_MODEL=luna "$devkit" --dry-run
 
-for bad_scout in 'ccr:luna' 'agy' 'bogus' 'claude:' 'opencode:-bad'; do
-  expect_exit 2 'scout|Scout|agy' "$devkit" --scout "$bad_scout" --dry-run
+for bad_scout in 'ccr:luna' 'bogus' 'claude:' 'opencode:-bad'; do
+  expect_exit 2 'scout|Scout' "$devkit" --scout "$bad_scout" --dry-run
 done
 expect_exit 2 'disabled by worker settings' "$devkit" --scout codex --workers claude --dry-run
 pass 'validation rejects orphan scout model, invalid --scout specs, and disabled --scout engines'

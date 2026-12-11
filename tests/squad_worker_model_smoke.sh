@@ -16,7 +16,7 @@ source "$root/scripts/lib/squad-worker-model.sh"
 status_get() {
   sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -n 1
 }
-for engine in claude codex opencode grok; do
+for engine in claude codex opencode grok agy; do
   model=explicit; squad_worker_select_model
   [[ "$model" == explicit && "$model_source" == flag ]]
   key="SQUAD_WORKER_$(printf '%s' "$engine" | tr '[:lower:]' '[:upper:]')_MODEL"
@@ -32,7 +32,7 @@ for engine in claude codex opencode grok; do
   fi
 done
 # Tier policy must override generic defaults, while explicit flags always win.
-for engine in claude codex opencode grok; do
+for engine in claude codex opencode grok agy; do
   generic_key="SQUAD_WORKER_$(printf '%s' "$engine" | tr '[:lower:]' '[:upper:]')_MODEL"
   export "$generic_key=generic-choice"
   for model_tier in fast balanced strong; do
@@ -122,16 +122,26 @@ for args in "$tmp/run.status" "--all $tmp"; do
   grep -q 'actual=reported' "$tmp/frame"
 done
 
-# An old agy run (agy is no longer a worker) still renders, without configured-model metadata.
-printf 'worker=agy-test\nengine=agy\nstate=completed\nmodel=default\nrequested_model=default\nmodel_source=cli-default\nactual_model=agy-actual\nstarted=1\nfinished=2\nlog=%s\n' "$tmp/log" >"$tmp/run-agy.status"
-"$root/scripts/squad-worker-monitor.sh" "$tmp/run-agy.status" --once >"$tmp/frame-agy"
+# AGY status display includes configured-model metadata when present or unknown.
+printf 'worker=agy-test\nengine=agy\nstate=completed\nmodel=default\nrequested_model=default\nmodel_source=cli-default\nactual_model=agy-actual\nconfigured_model=gemini-2.5-pro\nconfigured_model_source=agy-init\nstarted=1\nfinished=2\nlog=%s\n' "$tmp/log" >"$tmp/run-agy.status"
+COLUMNS=200 "$root/scripts/squad-worker-monitor.sh" "$tmp/run-agy.status" --once >"$tmp/frame-agy"
 grep -q 'actual=agy-actual' "$tmp/frame-agy"
-! grep -q 'configured=' "$tmp/frame-agy"
+grep -q 'configured=gemini-2.5-pro' "$tmp/frame-agy"
+grep -q 'configured_source=agy-init' "$tmp/frame-agy"
+label="$(squad_worker_model_label "$tmp/run-agy.status")"
+[[ "$label" == *'configured=gemini-2.5-pro configured_source=agy-init'* ]] || exit 1
 
-# Status display carries no configured-model metadata
+printf 'worker=agy-unknown\nengine=agy\nstate=completed\nmodel=default\nrequested_model=default\nmodel_source=cli-default\nactual_model=unknown\nstarted=1\nfinished=2\nlog=%s\n' "$tmp/log" >"$tmp/run-agy-unknown.status"
+COLUMNS=200 "$root/scripts/squad-worker-monitor.sh" "$tmp/run-agy-unknown.status" --once >"$tmp/frame-agy-unknown"
+grep -q 'configured=unknown' "$tmp/frame-agy-unknown"
+grep -q 'configured_source=unknown' "$tmp/frame-agy-unknown"
+label="$(squad_worker_model_label "$tmp/run-agy-unknown.status")"
+[[ "$label" == *'configured=unknown configured_source=unknown'* ]] || exit 1
+
+# Non-AGY status display carries no configured-model metadata.
 "$root/scripts/squad-worker-monitor.sh" "$tmp/run.status" --once >"$tmp/frame-codex"
-! grep -q 'configured=' "$tmp/frame-codex"
-! grep -q 'configured_source=' "$tmp/frame-codex"
+if grep -q 'configured=' "$tmp/frame-codex"; then exit 1; fi
+if grep -q 'configured_source=' "$tmp/frame-codex"; then exit 1; fi
 label="$(squad_worker_model_label "$tmp/run.status")"
 [[ "$label" == *'requested=chosen source=flag actual=reported'* && "$label" != *'configured='* ]] || exit 1
 ln -s "$root/scripts/squad-worker-monitor.sh" "$tmp/squad-monitor"
