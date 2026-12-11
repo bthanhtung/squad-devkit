@@ -16,7 +16,15 @@ squad_notify() {
       source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/squad-telegram-spool.sh" 2>/dev/null || true
     tg_spool_put "${SQUAD_DEVKIT_WORKSPACE##*/}/${SQUAD_MANAGER_ID:-manager}" worker "${1:-}: ${2:-}" 2>/dev/null || true
   fi
-  [[ "${SQUAD_DEVKIT_NOTIFY:-1}" != 0 ]] || return 0
+  # Off when the env var says so, else when the config file says notify=0.
+  # The file is parsed with grep, never sourced.
+  if [[ -n "${SQUAD_DEVKIT_NOTIFY:-}" ]]; then
+    [[ "$SQUAD_DEVKIT_NOTIFY" != 0 ]] || return 0
+  else
+    local config_file
+    config_file="${SQUAD_DEVKIT_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/squad-devkit/config}"
+    grep -qxF 'notify=0' "$config_file" 2>/dev/null && return 0
+  fi
   local title body os ps_cmd utf8_locale
   title="$(printf '%s' "${1:-}" | LC_ALL=C tr -d '[:cntrl:]')"
   body="$(

@@ -26,6 +26,22 @@ _tg_guard_lower() {
   printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
 }
 
+# Same resolution as tg_config_file in squad-telegram-spool.sh, kept local to
+# avoid sourcing a lib with side effects.
+_tg_guard_config_file() {
+  printf '%s\n' "${SQUAD_DEVKIT_TELEGRAM_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/squad-devkit/telegram.env}"
+}
+
+# True only for an exact TELEGRAM_GUARD=0 assignment (optional export, optional
+# quotes, trailing spaces). The file is parsed, never sourced.
+_tg_guard_disabled() {
+  local file line
+  file="$(_tg_guard_config_file)"
+  [[ -f "$file" && -r "$file" ]] || return 1
+  line="$(sed -nE 's/^(export[[:space:]]+)?TELEGRAM_GUARD=//p' "$file" 2>/dev/null | tail -n 1 | tr -d "\"'" | sed -E 's/[[:space:]]+$//')" || line=""
+  [[ "$line" == 0 ]]
+}
+
 # Resolve a path against a cwd and collapse . and .. lexically (no FS access).
 _tg_guard_normalize_path() {
   local path="$1" cwd="${2:-$PWD}"
@@ -94,6 +110,12 @@ _tg_guard_cmd_re() {
   local cmd="$1" re="$2"
   [[ "$cmd" =~ $re ]]
 }
+
+# TELEGRAM_GUARD=0 in the config disables the guard for this call, so the
+# toggle applies to sessions that are already running.
+if _tg_guard_disabled; then
+  _tg_guard_allow
+fi
 
 # Read and parse stdin once.
 _tg_guard_input=""

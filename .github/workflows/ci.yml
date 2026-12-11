@@ -125,6 +125,7 @@ jobs:
           bash tests/squad_orca_lifecycle_smoke.sh
           bash tests/squad_engine_adapters_smoke.sh
           bash tests/squad_scout_smoke.sh
+          bash tests/squad_notify_smoke.sh
 
   windows-devkit:
     name: Devkit (Windows Git Bash and PowerShell)

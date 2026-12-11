@@ -23,6 +23,8 @@ releases.
 - Printed reports and task summaries are capped at `SQUAD_WORKER_REPORT_LINES` (default 40); verification results appear first.
 - Fix runs reuse the worktree and receive the previous round's report and diff stat.
 - The manager prompt lists mapped models as text.
+- `TELEGRAM_GUARD=0` in the Telegram env file is read on every hook call (parsed, never sourced), so it disables the guard for sessions that are already running; a missing file, any other value, or a line with extra content keeps the guard on.
+- `notify=0` in the devkit config file silences desktop notifications, matching `view=` and `deck=`; a non-empty `SQUAD_DEVKIT_NOTIFY` wins over the config, and Telegram phone copies are still sent.
 
 ### Security
 - Outbound Telegram text and every outbox spool file are redacted before sending, stripping private keys, API keys, tokens, JWTs, `Bearer`/`Basic` values, credentials, emails, phone numbers, and ID numbers.
