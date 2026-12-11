@@ -87,7 +87,7 @@ tg_api() {
 # "reply:<label>" or "waiting:<label>", inline quick-action buttons are attached
 # to the last chunk.
 send_msg() {
-  local header="$1" prefix="$2" text="$3" map_label="${4:-}" actions_spec="${5:-}"
+  local header="$1" prefix="$2" text="$3" map_label="${4:-}" actions_spec="${5:-}" raw="${6:-0}"
   local actions_kind="" actions_label="" body message_id ok=0
   # Nothing leaves the laptop unredacted, whichever path queued it.
   header="$(tg_redact "$header")"
@@ -115,7 +115,7 @@ send_msg() {
       return 1
     fi
   done < <(squad_jq -nrc --arg chat "$chat_id" --arg label "$header" --arg prefix "$prefix" \
-    --arg text "$text" --arg akind "$actions_kind" --arg alabel "$actions_label" '
+    --arg text "$text" --arg akind "$actions_kind" --arg alabel "$actions_label" --arg raw "$raw" '
     def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
     def chunks($n):
       if length <= $n then [.]
@@ -166,7 +166,7 @@ send_msg() {
       else . end;
     ((if $label == "" then "" else "<b>" + ($label | esc) + "</b>\n" end)
       + (if $prefix == "" then "" else ($prefix | esc) + " " end)
-      + ($text | esc | fmt_body)
+      + ((if $raw == "1" then $text else ($text | esc) end) | fmt_body)
     | chunks(4000)) as $all
     | (markup) as $mk
     | range(0; $all | length) as $i
@@ -176,6 +176,13 @@ send_msg() {
 }
 
 reply() { send_msg "" "" "$1" "${2:-}" || log "send-failed reply"; }
+
+# reply_pre TEXT: monospace (<pre>) reply. TEXT is escaped here, so callers pass raw text.
+reply_pre() {
+  local body
+  body="$(printf '%s' "${1:-}" | squad_jq -Rrs 'gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")')"
+  send_msg "" "" "<pre>$body</pre>" "" "" 1 || log "send-failed reply-pre"
+}
 
 remember_message() {
   local file="$state_dir/msgmap"
@@ -395,6 +402,28 @@ run_limited() {
   rm -f "$out"
 }
 
+# Like run_limited, but keeps stderr and returns the command's status (124 on timeout).
+run_limited_output() {
+  local limit="$1" out i pid rc=0 timed_out=0
+  shift
+  out="$(mktemp "$state_dir/.run.XXXXXX")" || return 1
+  "$@" >"$out" 2>&1 </dev/null &
+  pid=$!
+  for ((i = 0; i < limit * 10; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    timed_out=1
+  fi
+  wait "$pid" 2>/dev/null || rc=$?
+  ((timed_out == 0)) || rc=124
+  cat "$out"
+  rm -f "$out"
+  return "$rc"
+}
+
 cmd_list() {
   local n=0 entry label kind workspace key source agent status title workers text="" listing=""
   load_managers
@@ -434,6 +463,36 @@ cmd_list() {
   printf '%s' "$listing" >"$state_dir/lastlist"
   reply "$text"
   log "list managers=$n"
+}
+
+# cmd_plan [SLUG]: /plan lists plan bundles, /plan <slug> shows that bundle's
+# status table. Same workspace rules as `squad-devkit plan`.
+cmd_plan() {
+  local slug="${1:-}" workspace out rc=0
+  workspace="${SQUAD_DEVKIT_WORKSPACE:-$HOME/.squad-devkit}"
+  if [[ -n "$slug" && ! "$slug" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]]; then
+    reply "Invalid plan name."
+    return 0
+  fi
+  if [[ -n "$slug" ]]; then
+    out="$(SQUAD_DEVKIT_WORKSPACE="$workspace" run_limited_output 20 "$script_dir/squad-devkit.sh" plan status "$slug")" || rc=$?
+  else
+    out="$(SQUAD_DEVKIT_WORKSPACE="$workspace" run_limited_output 20 "$script_dir/squad-devkit.sh" plan list)" || rc=$?
+    out="$(printf '%s\n' "$out" | head -n 10)"
+  fi
+  if ((rc != 0)); then
+    out="${out%%$'\n'*}"
+    reply "Could not read the plan:${out:+ $out}"
+    log "plan-failed slug=${slug:-list} rc=$rc"
+    return 0
+  fi
+  [[ -n "$slug" || -n "${out//[[:space:]]/}" ]] || {
+    reply "No plan bundles yet."
+    return 0
+  }
+  out="$(printf '%s' "$out" | squad_jq -Rrs 'if length > 3500 then .[0:3480] + "\n… (truncated)" else . end')"
+  reply_pre "$out"
+  log "plan slug=${slug:-list}"
 }
 
 # resolve_target TARGET [exact]: sets `found` to the live manager's JSON; replies
@@ -1232,6 +1291,7 @@ cmd_help() {
 /name <n|name> <new-name>: give a pane an easy short name (or '-' to clear)
 /summary [n|name]: concise summary of the latest result on screen (default: current)
 /read [n|name]: full recent screen output of a pane (default: current)
+/plan [name]: list plan bundles, or show one bundle's status
 /key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>: send a control key
 text: goes to the current target
 reply to a bot message: goes to that message's target
@@ -1257,6 +1317,8 @@ handle_text() {
     cmd="${cmd%%@*}"
     case "$cmd" in
       /list) cmd_list ;;
+      /plan)
+        cmd_plan "${rest%% *}" ;;
       /help | /start) cmd_help ;;
       /new | /open)
         cmd_new "$rest" || true

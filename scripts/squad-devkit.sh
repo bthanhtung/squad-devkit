@@ -29,6 +29,7 @@ Usage: squad-devkit [project-name-or-directory] [objective] [--task objective]
                     [--disable-workers LIST] [--view MODE] [--setup] [--doctor] [--list] [--ghostty] [--tmux]
                     [--update] [--reload] [--dry-run] [--no-attach] [--no-prompt]
        squad-devkit update|reload|restart [project-name-or-directory]
+       squad-devkit plan new|list|use|current|status|tidy|handoff
        squad-devkit telegram setup|start|stop|status|run
 
 Start a manager (Claude Code by default) for a project in the current terminal.
@@ -129,6 +130,15 @@ view_opt="${SQUAD_WORKER_VIEW:-}"
 view_source=""
 [[ -z "$view_opt" ]] || view_source="env"
 backend="${SQUAD_DEVKIT_BACKEND:-here}"
+# `squad-devkit plan ...` manages plan bundles (a project directory named plan
+# still launches the manager).
+if [[ "${1:-}" == plan && ! -d plan ]]; then
+  shift
+  # shellcheck source=lib/squad-plan.sh
+  source "$script_dir/lib/squad-plan.sh"
+  squad_plan_main "$@"
+  exit $?
+fi
 # `squad-devkit telegram ...` hands the rest of the arguments to the daemon.
 if [[ "${1:-}" == telegram && ! -d telegram ]]; then
   shift

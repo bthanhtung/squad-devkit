@@ -307,6 +307,7 @@ Claude researcher workers also get `WebSearch` and `WebFetch`, pre-approved thro
 | `--project DIR` | Repository the worker works in (default: the manager's workspace) |
 | `--manager ID` | Manager agent ID (default `manager`) |
 | `--plan FILE`, `--no-plan REASON` | Plan the run follows (validated), or why it runs without one; see [Plans and guardrails](#plans-and-guardrails) |
+| `--plan-bundle SLUG`, `--no-plan-bundle` | Record the run in `.squad/plans/SLUG/` and follow its `plan.md` (default: `SQUAD_PLAN_BUNDLE`, else the current bundle), or ignore the current bundle for this run |
 | `--tier-reason REASON` | Recorded reason permitting a high-risk plan to launch below the strong tier |
 | `--verify COMMAND` | Run the acceptance command in the worktree after completion; failure blocks `--merge` |
 | `--clone URL`, `--init` | Clone into, or create and `git init`, a missing `--project` directory |
@@ -438,6 +439,40 @@ records it in the status file and the report. `--no-plan "REASON"` skips it for
 a genuine emergency and records the reason in both. The plan is required in
 manager context: `--manager`, `SQUAD_MANAGER_ID`, or `SQUAD_WORKER_REQUIRE_PLAN=1`;
 `SQUAD_WORKER_REQUIRE_PLAN=0` turns the requirement off.
+
+**Plan bundles.** One folder per piece of work keeps the plan and every worker's
+evidence together:
+
+    .squad/plans/<slug>/
+      plan.md             manager plan (Triage, Goal, Findings, Decisions, Tasks, Acceptance)
+      briefs/<run>.md     exact brief the run received
+      subplans/<run>.md   the report's "## Sub-plan" section, when the worker split the task
+      evidence/<run>.md   status, engine and model, duration, cost, changed files, report
+      ledger.tsv          one row per run end and per merge, discard or no-change decision
+      INDEX.md            written by `plan status`
+      handoff.md          written by `plan handoff`
+
+- `squad-devkit plan new <slug> [title]` creates the bundle and a `plan.md` template.
+- `squad-devkit plan use <slug>` (or `use --clear`) sets the current bundle;
+  `squad-devkit plan current` prints it. Each manager keeps its own
+  `.current-<SQUAD_MANAGER_ID>`; without an id the shared `.current` is used.
+- `squad-worker ... --plan-bundle <slug>` (or `SQUAD_PLAN_BUNDLE`) records the
+  run and follows the bundle's `plan.md`; without the flag the worker follows
+  the current bundle, and `--no-plan-bundle` opts out. A bundle whose `plan.md`
+  does not validate is refused. Use `--plan FILE` to follow a different plan
+  while still recording in the bundle. `--merge`/`--discard` add a ledger row
+  when given `--plan-bundle` (or the current bundle). Without a bundle nothing
+  is written.
+- `squad-devkit plan list` lists bundles, newest first; `squad-devkit plan status [slug]`
+  shows each worker's latest run, whether it was merged, the total cost, and what is
+  still failed or pending. Both default to the current bundle when the slug is omitted.
+- `squad-devkit plan tidy [--dry-run] [--days N]` moves loose `.squad/plans/*.md`
+  files older than N days into `archive/<YYYY-MM>/`. Bundles, dotfiles and
+  symlinks are never touched, and a rerun only reports what is left.
+- `squad-devkit plan handoff [slug]` writes `handoff.md` (plan, index, sub-plans,
+  evidence; local paths dropped, credentials and `Bearer`/`Basic` values
+  redacted). It stays on this machine: no network request is made.
+- `/plan [slug]` in Telegram lists bundles or shows one bundle's status.
 
 **Plan tasks and automation.** `squad-worker ID --plan FILE --task [ID]` uses the exact, unique, nonempty task entry in `## Tasks` and the plan's Acceptance section as the brief; omit the task ID to use the worker ID. Entries start with `- ID` or `### ID`. Missing or duplicate IDs are rejected, and `--task` cannot be combined with `--brief` or `--brief-file`.
 
@@ -665,6 +700,7 @@ Phone commands:
 - `/summary [n|name]` (or `/sum`, also triggered by the **📝 Tóm tắt** button) sends a concise summary of the latest result on screen (stripping tool traces and TUI chrome), with a **📄 Xem thêm (/read)** button if you want more detail. Only for panes started by squad-devkit, and the output is redacted.
 - `/read [n|name]` (or `/screen`) captures and sends the full latest 35 clean lines of the pane's screen (defaults to the current target). Only for panes started by squad-devkit, and the output is redacted.
 - `/key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>` sends one allowlisted control key to the pane.
+- `/plan [slug]` lists plan bundles (first 10) or shows one bundle's status table in monospace; without a slug it uses the current workspace.
 - **Auto-reply & quick-action buttons:** Claude Code managers push their reply via hook; auto-discovered `herdr` panes are watched after each Telegram message and automatically send a concise summary back to Telegram once their turn finishes (`working` → `idle`/`done`/`blocked`). By default only short notices are pushed (`TELEGRAM_PUSH_CONTENT=0`); set `TELEGRAM_PUSH_CONTENT=1` to restore full (still redacted) replies. Every reply includes inline buttons (`▶ Tiếp tục`, `📄 Đọc thêm`, `⏹ Dừng (Esc)`, `📋 /list`, or `✓ Yes (y)` / `✗ No (n)` when waiting for approval).
 - Plain text goes to the current target. Replying to a bot message (including `/read` output) sends your text to the target that message came from.
 - `/help` lists the commands. Text longer than 2000 characters is rejected.

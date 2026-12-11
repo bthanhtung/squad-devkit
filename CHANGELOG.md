@@ -6,6 +6,10 @@ releases.
 
 ## [Unreleased]
 
+### Added
+- Plan bundles: `.squad/plans/<slug>/` keeps `plan.md`, each run's brief, sub-plan and evidence, and a `ledger.tsv` row per run end and per merge or discard. `squad-devkit plan new|list|use|current|status|tidy|handoff` manages them, `squad-worker --plan-bundle SLUG` (or `SQUAD_PLAN_BUNDLE`) records a run, and each manager keeps its own current bundle (`.current-<SQUAD_MANAGER_ID>`). Writes stay local: `handoff.md` is redacted and makes no network request, and `plan tidy` moves only loose plan files older than `--days`.
+- Telegram `/plan [slug]` lists plan bundles or shows one bundle's status in monospace.
+
 ### Removed
 - Removed agy as a worker engine: Antigravity blocks CLI calls from other AI agents. agy remains available as a manager. A saved `workers=` or `SQUAD_DEVKIT_WORKERS` that names agy is ignored with a one-line note; `squad-worker --engine agy` and `squad-devkit --workers agy` exit 2. Sub-managers run on `claude` or `codex`, and their children default to `opencode`.
 
