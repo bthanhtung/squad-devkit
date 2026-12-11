@@ -42,10 +42,6 @@ expect_usage_error "mutually exclusive" "$worker" w1 --engine codex --brief hi -
 # YOLO does not bypass the plan gate in manager context.
 expect_usage_error "a plan is required" env -u SQUAD_WORKER_REQUIRE_PLAN SQUAD_MANAGER_ID=manager-1 \
   "$worker" x --engine claude --yolo --brief y
-# agy was removed as a worker: the flags exit 2 with one message; a saved config only gets a note.
-agy_message='agy can no longer run as a worker: Antigravity blocks CLI calls from other AI agents. Use opencode, codex, claude, grok or ccr.'
-expect_usage_error "$agy_message" "$worker" w1 --engine agy --brief hi
-expect_usage_error "$agy_message" "$devkit" --dry-run --no-prompt --workers agy "$tmpdir"
 expect_usage_error "Unknown worker: bogus (use one of:" "$devkit" --dry-run --no-prompt --workers claude,bogus "$tmpdir"
 expect_usage_error "Unknown worker: nope" "$devkit" --dry-run --no-prompt --disable-workers nope "$tmpdir"
 expect_usage_error "Unknown worker: envbad" env SQUAD_DEVKIT_WORKERS=envbad "$devkit" --dry-run --no-prompt "$tmpdir"
@@ -53,7 +49,7 @@ expect_usage_error "Unknown worker: envbad" env SQUAD_DEVKIT_WORKERS=envbad "$de
 # Edge cases below run from an empty directory with no .squad/ above it. A value
 # that passes validation stops at "No .squad/ found"; a rejected one exits 2 first.
 mkdir -p "$tmpdir/bin" "$tmpdir/empty" "$tmpdir/ws/.squad/workers" "$tmpdir/brief-dir"
-for cli in squad opencode codex claude; do
+for cli in squad opencode codex claude agy; do
   printf '#!/usr/bin/env bash\nexit 0\n' >"$tmpdir/bin/$cli"
   chmod +x "$tmpdir/bin/$cli"
 done
@@ -88,6 +84,7 @@ done
 for id in dev-1 a.b_c A9 "$(printf 'a%.0s' {1..200})"; do
   expect_exit 1 "$no_workspace" "$worker" "$id" --engine codex --brief hi
 done
+expect_exit 1 "$no_workspace" "$worker" w1 --engine agy --brief hi
 
 # --stop/--discard/--merge with "all" pass validation; merge/discard/stop reject traversal ids.
 ws_env=(env SQUAD_DEVKIT_WORKSPACE="$tmpdir/ws")

@@ -12,9 +12,8 @@ work should be delegated, it starts **on-demand workers** with
   another engine.
 - **Codex** (`codex exec`, sandboxed to the project) for implementation, tests,
   debugging, and anything that needs a shell or MCP servers.
-- **OpenCode** and **Grok** (`opencode run`, `grok -p`, experimental) for low-risk
-  work or a second opinion. Antigravity (`agy`) can manage but not work:
-  it blocks CLI calls from other AI agents, so it is not a worker engine.
+- **OpenCode**, **Grok**, and **Antigravity** (`opencode run`, `grok -p`,
+  `agy -p`, experimental) for low-risk work or a second opinion.
 - **CCR** (Claude Code through claude-code-router, on the cheap model configured
   in `~/.claude-code-router/config.json`) for docs and small exact edits. CCR
   workers have file tools only, with no shell.
@@ -98,7 +97,7 @@ The manager coordinates and does not write code. Its role
    triage, goal, findings (`path:line`), decisions, tasks with disjoint file
    ownership, and acceptance checks.
 4. Pick each worker by trust and cost: `claude` > `codex` > `opencode`,
-   `grok` > `ccr`, matching the task's risk and complexity.
+   `grok`, `agy` > `ccr`, matching the task's risk and complexity.
 5. Give each worker a complete brief: the goal, the files the worker owns, the
    exact changes, the steps, the acceptance criteria, the verification
    commands, and what is out of scope.
@@ -337,12 +336,12 @@ Claude researcher workers also get `WebSearch` and `WebFetch`, pre-approved thro
 
 | Option | Meaning |
 |---|---|
-| `--engine claude\|codex\|opencode\|grok\|ccr` | Worker engine (required except with `--role scout`, which resolves configured/cheapest engine) |
+| `--engine claude\|codex\|opencode\|grok\|agy\|ccr` | Worker engine (required except with `--role scout`, which resolves configured/cheapest engine) |
 | `--role ROLE` | Role prompt from `.squad/roles/ROLE.md` (default `dev`) |
 | `--brief TEXT`, `--brief-file FILE\|-` | Self-contained task description (required) |
 | `--title TITLE` | Task title (default: first line of the brief) |
 | `--profile NAME` | Codex profile (default: CLI configuration) |
-| `--model NAME` | Model for claude (default `haiku`; `sonnet`, `opus`), opencode, or grok |
+| `--model NAME` | Model for claude (default `haiku`; `sonnet`, `opus`), opencode, grok, or agy |
 | `--timeout MINUTES` | Stop the run after this long (default 45) |
 | `--mcp NAME`, `--all-mcp` | Codex: keep one or all MCP servers enabled |
 | `--project DIR` | Repository the worker works in (default: the manager's workspace) |
@@ -675,7 +674,7 @@ commit or push that cannot be verified is denied; run it as plain
 
 ### Questions between workers
 
-Workers with a shell (claude, codex, opencode, grok) can talk to the squad while they
+Workers with a shell (claude, codex, opencode, grok, agy) can talk to the squad while they
 run, through `scripts/squad-ask.sh`, whose exact command is in their prompt:
 
 ```sh
@@ -1033,8 +1032,8 @@ lack the template line are kept as they are; replace them with the files in
 ### Opt-in YOLO sessions
 
 `squad-devkit --yolo --manager codex` starts a session with native engine
-permission bypass; workers started by that manager inherit it. Claude and Codex
-workers are supported (AGY managers too, since you start them yourself). `squad-worker dev-1 --engine claude --yolo --brief "Run the checks"`
+permission bypass; workers started by that manager inherit it. Claude, Codex,
+and AGY workers are supported. `squad-worker dev-1 --engine claude --yolo --brief "Run the checks"`
 opts in a single worker independently. Without opt-in, existing behavior is unchanged.
 
 The session boolean `SQUAD_DEVKIT_YOLO=1` carries opt-in through here, tmux,
@@ -1049,8 +1048,8 @@ not test. Codex and AGY managers have no guard hook. A YOLO manager cannot start
 workers on engines without YOLO support (opencode, grok, ccr) unless
 SQUAD_DEVKIT_YOLO=0.
 Claude uses `--dangerously-skip-permissions` with session sandboxing disabled,
-Codex uses `--dangerously-bypass-approvals-and-sandbox`, and an AGY manager uses
-`--dangerously-skip-permissions`.
+Codex uses `--dangerously-bypass-approvals-and-sandbox`, and AGY uses
+`--dangerously-skip-permissions` without `--sandbox`.
 
 Use only in an environment you trust: this bypasses engine permission checks
 and engine sandboxing, not OS/admin restrictions. Conversational instructions
@@ -1060,7 +1059,7 @@ An existing tmux session keeps its original mode; exit it before changing modes.
 ### Worker model selection
 
 `--model NAME` overrides `SQUAD_WORKER_<ENGINE>_MODEL` (uppercase engine:
-`CLAUDE`, `CODEX`, `OPENCODE`, `GROK`, `CCR`). Empty environment values
+`CLAUDE`, `CODEX`, `OPENCODE`, `GROK`, `AGY`, `CCR`). Empty environment values
 use the default: Claude uses `haiku`; other engines use their CLI default.
 Codex `--profile` selects a configuration profile, not a model; an explicit
 model overrides the profile's model. Model names come from the installed CLI
@@ -1262,7 +1261,7 @@ experimental:
 | Monitor panes in Herdr desktop (`herdr-app`, local spaces), Herdr TUI, tmux, and Ghostty | Verified in real runs |
 | Codex manager fallback when Claude Code hits a limit | Handoff verified with a simulated limit error |
 | Claude workers | File edits verified; shell commands rely on Claude Code's sandbox |
-| `grok` workers; `agy`, `gemini`, `grok`, `opencode` managers | Experimental: built from each CLI's documentation, covered by tests with stand-in CLIs. `agy` is manager-only: Antigravity blocks CLI calls from other AI agents, so it cannot run as a worker |
+| `grok`, `agy` workers; `agy`, `gemini`, `grok`, `opencode` managers | Experimental: built from each CLI's documentation, covered by tests with stand-in CLIs |
 | Panes in Orca, WezTerm, Kitty, iTerm2, Zellij; dashboard in Terminal.app and Linux desktops | Experimental: built from each terminal's documented API, covered by tests with stand-in commands |
 | Linux | Covered by CI (Ubuntu); real-world reports welcome |
 
