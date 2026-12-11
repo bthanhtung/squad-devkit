@@ -7,6 +7,9 @@ releases.
 ## [Unreleased]
 
 ### Added
+- Workers run the brief's `## Verification` commands after a successful engine run when no `--verify` or `--gate` was given: fenced or `$ ` command lines (at most 10), each bounded by `SQUAD_WORKER_BRIEF_VERIFY_TIMEOUT` (default 300 seconds). The report gains `## Auto-verification (p/t passed)`, the status file records `brief_verify=p/t`, and the completion message ends with `Verify: p/t passed.` or `Verify: FAILED x/t.`; `SQUAD_WORKER_BRIEF_VERIFY=0` disables it. An explicit `--verify`/`--gate` still decides alone.
+- Runs that exit 0 without being done are recorded as `partial`: failed brief verification, a report that says it is incomplete, or no verification evidence. A partial run keeps its task open, reports `finished task … PARTIAL (<reason>)`, refuses `--merge`/`--merge-if-green`, appears as `PARTIAL` in the monitor and keeps `partial` in the plan bundle ledger. `SQUAD_WORKER_PARTIAL=0` disables the state.
+- `squad-worker` lints a brief for `Files you own`, `Acceptance` and `Verification` (read-only roles only need `Acceptance`; fix and continue rounds are skipped): `SQUAD_WORKER_BRIEF_LINT=warn|strict|off`.
 - Plan bundles: `.squad/plans/<slug>/` keeps `plan.md`, each run's brief, sub-plan and evidence, and a `ledger.tsv` row per run end and per merge or discard. `squad-devkit plan new|list|use|current|status|tidy|handoff` manages them, `squad-worker --plan-bundle SLUG` (or `SQUAD_PLAN_BUNDLE`) records a run, and each manager keeps its own current bundle (`.current-<SQUAD_MANAGER_ID>`). Writes stay local: `handoff.md` is redacted and makes no network request, and `plan tidy` moves only loose plan files older than `--days`.
 - Telegram `/plan [slug]` lists plan bundles or shows one bundle's status in monospace.
 
@@ -14,6 +17,7 @@ releases.
 - Removed agy as a worker engine: Antigravity blocks CLI calls from other AI agents. agy remains available as a manager. A saved `workers=` or `SQUAD_DEVKIT_WORKERS` that names agy is ignored with a one-line note; `squad-worker --engine agy` and `squad-devkit --workers agy` exit 2. Sub-managers run on `claude` or `codex`, and their children default to `opencode`.
 
 ### Behaviour changes
+- A Claude Code manager receives one completion message per run: the manager launcher exports `SQUAD_WORKER_NOTIFY=exit`, so the worker skips its own `completed`, `PARTIAL`, `failed` and `stopped` `squad send` calls while the background Bash exit still shows the report; questions still reach the manager inbox.
 - Claude workers launched with `--role researcher` now get the `WebSearch` and `WebFetch` tools, pre-approved for headless runs; their shell stays sandboxed.
 
 - The swarm view uses plan Goal titles, labeled outcome colors and a completion count; card row 5 prioritizes scope violations, questions/answers, activity/tokens, then ownership.

@@ -362,6 +362,7 @@ state_parts() {
   case "$state" in
     running) state_style="$yellow" state_head="$g_run RUNNING" ;;
     completed) state_style="$green" state_head="$g_ok COMPLETED" ;;
+    partial) state_style="$yellow" state_head="$g_ok PARTIAL" state_tail="${reason:+: $reason}" ;;
     failed) state_style="$red" state_head="$g_fail FAILED" state_tail="${reason:+: $reason} (exit ${exit_status:-?})" ;;
     stopped) state_style="$yellow" state_head="$g_stop STOPPED" state_tail="${reason:+: $reason}" ;;
     lost) state_style="$red" state_head="? LOST" state_tail=": the worker process ended without a report" ;;

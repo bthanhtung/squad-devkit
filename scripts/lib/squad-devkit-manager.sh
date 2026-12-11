@@ -75,6 +75,12 @@ export SQUAD_MANAGER_ID="$manager_id"
 export SQUAD_DEVKIT_MANAGER_CLIENT="$client"
 export SQUAD_DEVKIT_WORKSPACE="$PWD"
 export SQUAD_DEVKIT_MANAGER_WRAPPER_PID="$$"
+# Claude Code reports every background Bash exit (with the report) to the
+# manager chat, so squad-worker must not also `squad send` the same completion
+# or failure into the manager's inbox. Questions still reach the inbox.
+if [[ "$client" == claude ]]; then
+  export SQUAD_WORKER_NOTIFY=exit
+fi
 if winpid="$(squad_win_pid "$$")" && [[ -n "$winpid" ]]; then
   export SQUAD_DEVKIT_MANAGER_WRAPPER_WINPID="$winpid"
 fi

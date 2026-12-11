@@ -77,6 +77,7 @@ Workers see only their brief, not this chat or the plan file. When started with 
 - **Steps** in order.
 - **Acceptance criteria**: concrete and checkable, including security and performance expectations.
 - **Verification**: the exact commands to run and the expected result.
+- Also put those commands in a runnable `## Verification` section (a fenced code block or `$ ` lines): the worker runs them after the engine succeeds and reports pass/fail. A run that exits 0 but is not done — failed verification, an incomplete report — is `partial`, not done; read the reason before closing the task.
 - **Out of scope**: what not to touch.
 
 ## 6. Start workers and stay reachable

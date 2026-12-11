@@ -32,6 +32,10 @@ source "$script_dir/lib/squad-engine.sh"
 source "$script_dir/lib/squad-log-summary.sh"
 # shellcheck source=lib/squad-notify.sh
 source "$script_dir/lib/squad-notify.sh"
+# Run the brief's verification commands after a successful engine run.
+source "$script_dir/lib/squad-worker-verify.sh"
+# Warn when a brief lacks the sections a worker needs before it starts.
+source "$script_dir/lib/squad-worker-brief-lint.sh"
 source "$script_dir/lib/squad-jq.sh"
 # shellcheck source=lib/squad-cost.sh
 source "$script_dir/lib/squad-cost.sh"
@@ -194,6 +198,8 @@ verify_command=""
 gate_names=()
 gate_commands=()
 gate_count=0
+brief_verify_passed=0
+brief_verify_total=0
 expect_paths=()
 expect_count=0
 gates=""
@@ -899,6 +905,16 @@ review_gate() {
     else
       echo "squad-worker: merging $target blocked: it changed files outside its --own scope: $scope. Discard those changes with a fix round, or pass --override-review \"<reason>\"." >&2
       return 1
+    fi
+  fi
+  if [[ -n "$file" ]] && [[ "$(status_get "$file" state)" == partial ]]; then
+    if [[ -z "$override_review" ]]; then
+      echo "squad-worker: merging $target blocked: the run is partial ($(status_get "$file" reason)). Finish the task or pass --override-review \"<reason>\"." >&2
+      return 1
+    fi
+    echo "squad-worker: review override for $target: $override_review"
+    if [[ -n "$plan" && "$plan" != none && -f "$plan" ]]; then
+      plan_append_approval "$plan" "- review-override: $target — partial ($override_review) ($(date +%Y-%m-%d))"
     fi
   fi
   if [[ -n "$file" ]] && [[ "$(status_get "$file" verify)" == fail || "$(status_get "$file" verify)" == timeout ]]; then
@@ -1659,6 +1675,16 @@ if [[ -z "${brief//[[:space:]]/}" ]]; then
   echo "The brief is empty; pass --brief or --brief-file" >&2
   exit 2
 fi
+brief_lint_mode="${SQUAD_WORKER_BRIEF_LINT:-warn}"
+if [[ "$brief_lint_mode" != off ]]; then
+  brief_lint_missing="$(squad_brief_lint "$role" "$brief")"
+  if [[ -n "$brief_lint_missing" ]]; then
+    echo "Brief lint: missing $(printf '%s\n' "$brief_lint_missing" | paste -sd, - | sed 's/,/, /g')" >&2
+    if [[ "$brief_lint_mode" == strict ]]; then
+      exit 2
+    fi
+  fi
+fi
 title_default=0
 if [[ -z "$title" ]]; then
   title_default=1
@@ -2131,6 +2157,7 @@ write_status() {
     printf 'worker=%s\nengine=%s\nprofile=%s\nmodel=%s\nrole=%s\n' \
       "$worker_id" "$engine" "$run_profile" "$model" "$role"
     printf 'model_tier=%s\nattempt=%s\ntier_override=%s\nplan_review_override=%s\nverify=%s\nverify_exit=%s\n' "$model_tier" "$attempt" "$tier_reason" "$plan_review_override" "$verify" "$verify_exit"
+    printf 'brief_verify=%s/%s\n' "${brief_verify_passed:-0}" "${brief_verify_total:-0}"
     if [[ -n "$loop_max" || $gate_count -gt 1 || $expect_count -gt 0 || ( $gate_count -gt 0 && -z "$verify_command" ) ]]; then
       printf 'gates=%s\nexpect_files=%s\n' "$gates" "$expect_files"
       [[ -z "$loop_max" ]] || printf 'loop_iter=%s\nloop_max=%s\n' "$loop_iter" "$loop_max"
@@ -2394,7 +2421,9 @@ if ! failure_reason="$(open_monitor_pane 2>&1)"; then
   failure_reason="$(printf '%s' "$failure_reason" | tr '\r\n' '  ')"
   write_status failed 1
   message="$worker_id ($engine) failed on task $task_id: $failure_reason"
-  squad send --task-id "$task_id" "$worker_id" "$manager_id" "$message" >/dev/null || true
+  if [[ "${SQUAD_WORKER_NOTIFY:-}" != exit ]]; then
+    squad send --task-id "$task_id" "$worker_id" "$manager_id" "$message" >/dev/null || true
+  fi
   echo "$message" >&2
   exit 1
 fi
@@ -2628,7 +2657,9 @@ if (( status != 0 )) || [[ -z "${report//[[:space:]]/}" ]]; then
   report="$(cat "$report_file")"
   if [[ -n "$plan_note" ]]; then printf '%s\n%s\n\n%s\n' "$plan_line" "$plan_note" "$report" >"$report_file"; fi
   message="$worker_id ($engine) ${stop_reason:-failed} on task $task_id (exit status $status). Log: $workspace_root/$log_file. Reassign or rerun the task."
-  squad send --task-id "$task_id" "$worker_id" "$manager_id" "$message" >/dev/null || true
+  if [[ "${SQUAD_WORKER_NOTIFY:-}" != exit ]]; then
+    squad send --task-id "$task_id" "$worker_id" "$manager_id" "$message" >/dev/null || true
+  fi
   echo "$message" >&2
   tail -n 20 "$log_file" 2>/dev/null | bounded_lines 300 >&2 || true
   exit "$status"
@@ -2647,6 +2678,28 @@ fi
 failing_name=""
 failing_command=""
 failing_log=""
+# The brief's own Verification section is a pre-step for the gate machinery: it
+# runs only when the caller passed no --verify or --gate, which stay the
+# authority (their timeout, logs, status and report lines are unchanged).
+# The report gets a Markdown section; the status and the completion message
+# get the counts.
+if [[ "${SQUAD_WORKER_BRIEF_VERIFY:-1}" != 0 && $gate_count -eq 0 && -z "$verify_command" ]]; then
+  if brief_verify_summary="$(printf '%s\n' "$brief" | squad_verify_worker "$engine_directory" "$report_file")" &&
+    [[ "$brief_verify_summary" =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
+    brief_verify_passed="${BASH_REMATCH[1]}"
+    brief_verify_total="${BASH_REMATCH[2]}"
+    if (( brief_verify_total > 0 )); then
+      report="$(cat "$report_file")"
+      if (( brief_verify_passed == brief_verify_total )); then
+        verify=pass
+        verify_exit=0
+      else
+        verify=fail
+        verify_exit=1
+      fi
+    fi
+  fi
+fi
 if (( $gate_count > 0 || $expect_count > 0 )); then
   verify=pass
   verify_exit=0
@@ -2680,7 +2733,9 @@ if (( $gate_count > 0 || $expect_count > 0 )); then
     (( verify_exit != 0 )) || verify_exit=143
     write_status stopped "$verify_exit"
     message="$worker_id ($engine) $stop_reason on task $task_id (exit status $verify_exit). Log: $workspace_root/$log_file. Reassign or rerun the task."
-    squad send --task-id "$task_id" "$worker_id" "$manager_id" "$message" >/dev/null || true
+    if [[ "${SQUAD_WORKER_NOTIFY:-}" != exit ]]; then
+      squad send --task-id "$task_id" "$worker_id" "$manager_id" "$message" >/dev/null || true
+    fi
     echo "$message" >&2
     exit "$verify_exit"
   fi
@@ -2742,7 +2797,30 @@ ${report#*$'\n'}"
 $report"
   fi
 fi
-write_status completed 0
+# Exit 0 is not proof of a finished task: an engine can stop early, skip the
+# brief's checks or report its own gaps. Such runs are `partial`, so the manager
+# and the plan status stop reading them as done, and the task stays open.
+state=completed
+partial_reason=""
+if [[ "${SQUAD_WORKER_PARTIAL:-1}" != 0 ]]; then
+  # The appended section is our own verdict, not the engine's claim.
+  report_body="$(printf '%s\n' "$report" | awk '/^## Auto-verification( |$)/ { exit } { print }')"
+  if (( brief_verify_total > 0 && brief_verify_passed < brief_verify_total )); then
+    partial_reason="verification failed ($brief_verify_passed/$brief_verify_total)"
+  elif printf '%s\n' "$report_body" | grep -iEq '\b(implementation (is )?incomplete|not (yet )?(done|finished|implemented|complete)|partially (done|implemented)|unfinished|remaining work|could not (finish|complete)|no verification (was )?run|verification (was )?not run|unverified)\b'; then
+    partial_reason="report says incomplete"
+  elif (( brief_verify_total == 0 )) && printf '%s\n' "$brief" | grep -qE '^#+ .*[Vv]erification'; then
+    if ! printf '%s\n' "$report_body" | grep -q '^## Evidence' &&
+      ! printf '%s\n' "$report_body" | grep -qiE '\b(pass|passed|ok|exit 0)\b'; then
+      partial_reason="no verification evidence"
+    fi
+  fi
+fi
+if [[ -n "$partial_reason" ]]; then
+  state=partial
+  stop_reason="$partial_reason"
+fi
+write_status "$state" 0
 if [[ -n "$loop_max" && "$verify" != pass ]] && (( loop_iter < loop_max )); then
   feedback=""
   [[ -z "$failing_log" ]] || feedback="$(tail -n 60 "$failing_log" | bounded_lines 200)"
@@ -2775,21 +2853,37 @@ $plan_note}
 
 $report"
 printf '%s\n' "$report" >"$report_file"
-plan_record_run completed 0 || true
+plan_record_run "$state" 0 || true
 report_summary="$(cap_report_lines "$report_lines" "$workspace_root/$report_file" <"$report_file")"
 escalating_loop=0
 if [[ -n "$loop_max" && "$verify" != pass ]] && (( retry_escalate == 1 )) && squad_worker_next_tier >/dev/null; then
   escalating_loop=1
 fi
-squad task complete "$worker_id" "$task_id" --summary "$report_summary" >/dev/null
+if [[ "$state" == completed ]]; then
+  squad task complete "$worker_id" "$task_id" --summary "$report_summary" >/dev/null
+fi
 if (( escalating_loop == 0 )); then
 loop_message=""
 if [[ -n "$loop_max" ]]; then
   if [[ "$verify" == pass ]]; then loop_message=" passed on iteration $loop_iter/$loop_max;"
   else loop_message=" loop exhausted $loop_iter/$loop_max; last failing gate: $failing_name;"; fi
 fi
-squad send --task-id "$task_id" "$worker_id" "$manager_id" \
-  "$worker_id ($engine) completed task $task_id.$loop_message Report: $workspace_root/$report_file${worktree_note:+ $worktree_note}" >/dev/null || true
+if [[ "$state" == completed ]]; then
+  completion_message="$worker_id ($engine) completed task $task_id.$loop_message Report: $workspace_root/$report_file${worktree_note:+ $worktree_note}"
+else
+  completion_message="$worker_id ($engine) finished task $task_id PARTIAL ($partial_reason).$loop_message Report: $workspace_root/$report_file${worktree_note:+ $worktree_note}"
+fi
+if (( brief_verify_total > 0 )); then
+  if (( brief_verify_passed == brief_verify_total )); then
+    completion_message+=" Verify: $brief_verify_passed/$brief_verify_total passed."
+  else
+    completion_message+=" Verify: FAILED $(( brief_verify_total - brief_verify_passed ))/$brief_verify_total."
+  fi
+fi
+if [[ "${SQUAD_WORKER_NOTIFY:-}" != exit ]]; then
+  squad send --task-id "$task_id" "$worker_id" "$manager_id" \
+    "$completion_message" >/dev/null || true
+fi
 fi
 printf '[%s · %s · task %s] report: %s\n%s\n%s\n' \
   "$worker_id" "$engine" "$task_id" "$workspace_root/$report_file" "${worktree_note:+$worktree_note
@@ -2831,8 +2925,8 @@ $(if [[ -n "$failing_log" ]]; then tail -n 20 "$failing_log" | bounded_lines 200
   fi
 fi
 if (( merge_if_green == 1 )); then
-  if [[ "$verify" != pass || -n "$scope_violation" || -z "$worktree_path" ]]; then
-    echo 'squad-worker: automatic merge blocked by verification or ownership; retaining evidence.' >&2
+  if [[ "$state" != completed || "$verify" != pass || -n "$scope_violation" || -z "$worktree_path" ]]; then
+    echo 'squad-worker: automatic merge blocked by verification, state or ownership; retaining evidence.' >&2
     exit 3
   fi
   "$script_dir/squad-worker.sh" --merge "$worker_id" --project "$project_directory"
