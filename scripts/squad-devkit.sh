@@ -31,6 +31,8 @@ Usage: squad-devkit [project-name-or-directory] [objective] [--task objective]
        squad-devkit update|reload|restart [project-name-or-directory]
        squad-devkit plan new|list|use|current|status|tidy|handoff
        squad-devkit telegram setup|start|stop|status|run
+       squad-devkit tabs [--json]
+       squad-devkit relaunch [--stale|--all|<manager-id>...] [--dry-run] [--yes]
 
 Start a manager (Claude Code by default) for a project in the current terminal.
 The manager plans and starts on-demand Codex or CCR workers with squad-worker
@@ -78,6 +80,10 @@ Without an objective the manager opens an interactive chat and asks for one firs
   --no-prompt   Skip the first-run manager question (or set SQUAD_DEVKIT_NO_PROMPT)
   --yolo        Bypass engine permissions and sandbox for Claude/Codex/AGY managers
                 and their workers (session only; SQUAD_DEVKIT_YOLO=1)
+  --continue    Resume the most recent conversation in the project; Claude Code
+                manager only
+  --resume ID   Resume a specific conversation by Claude Code session ID;
+                Claude Code manager only
   --dry-run     Show the manager command without changing the project
   --no-attach   tmux only: start the session in the background
   --version     Print the squad-devkit version
@@ -101,6 +107,8 @@ if is_truthy "${SQUAD_DEVKIT_NO_PROMPT:-}"; then
 fi
 dry_run=0
 no_attach=0
+continue_session=0
+resume_session=""
 setup=0
 doctor=0
 split_test=0
@@ -144,6 +152,22 @@ if [[ "${1:-}" == telegram && ! -d telegram ]]; then
   shift
   exec "$script_dir/squad-telegram.sh" "$@"
 fi
+# `squad-devkit tabs ...` lists running manager sessions; `relaunch` restarts
+# the stale ones.
+if [[ "${1:-}" == tabs && ! -d tabs ]]; then
+  shift
+  # shellcheck source=lib/squad-devkit-tabs.sh
+  source "$script_dir/lib/squad-devkit-tabs.sh"
+  squad_devkit_tabs_main "$@"
+  exit $?
+fi
+if [[ "${1:-}" == relaunch && ! -d relaunch ]]; then
+  shift
+  # shellcheck source=lib/squad-devkit-tabs.sh
+  source "$script_dir/lib/squad-devkit-tabs.sh"
+  squad_devkit_relaunch_main "$@"
+  exit $?
+fi
 while (( $# > 0 )); do
   case "$1" in
     --here) backend=here; reload_passthrough_args+=("$1") ;;
@@ -153,6 +177,19 @@ while (( $# > 0 )); do
     --dry-run) dry_run=1; reload_passthrough_args+=("$1") ;;
     --no-attach) no_attach=1; reload_passthrough_args+=("$1") ;;
     --no-prompt) no_prompt=1; reload_passthrough_args+=("$1") ;;
+    --continue) continue_session=1 ;;
+    --resume)
+      if (( $# < 2 )) || [[ -z "$2" ]]; then
+        echo "Missing value for $1" >&2
+        exit 2
+      fi
+      if [[ ! "$2" =~ ^[0-9a-fA-F-]{8,64}$ ]]; then
+        echo "Invalid Claude Code session ID: $2" >&2
+        exit 2
+      fi
+      resume_session="$2"
+      shift
+      ;;
     --list) list_projects=1; reload_passthrough_args+=("$1") ;;
     --clean) clean_only=1; reload_passthrough_args+=("$1") ;;
     --clean-all) clean_only=2; reload_passthrough_args+=("$1") ;;
@@ -968,6 +1005,26 @@ fi
 if (( clean_only == 0 )); then
   manager_client="$(resolve_manager "$manager_client" "$interactive")"
   validate_yolo_client "$manager_client"
+  # --continue and --resume are Claude Code options: other CLIs have no
+  # equivalent, so reject them instead of silently starting a new chat.
+  if (( continue_session == 1 )) && [[ "$manager_client" != claude ]]; then
+    echo '--continue is only supported for Claude Code' >&2
+    exit 2
+  fi
+  if [[ -n "$resume_session" ]] && [[ "$manager_client" != claude ]]; then
+    echo '--resume is only supported for Claude Code' >&2
+    exit 2
+  fi
+  if (( continue_session == 1 )) && [[ -n "$resume_session" ]]; then
+    echo '--continue and --resume are mutually exclusive' >&2
+    exit 2
+  fi
+fi
+if (( continue_session == 1 )); then
+  export SQUAD_DEVKIT_MANAGER_CONTINUE=1
+fi
+if [[ -n "$resume_session" ]]; then
+  export SQUAD_DEVKIT_MANAGER_RESUME="$resume_session"
 fi
 
 # Without a project argument, use the repository containing the current
@@ -1205,6 +1262,12 @@ fi
 manager_prompt="$(build_manager_prompt)" || exit $?
 manager_command="$(shell_join "$script_dir/lib/squad-devkit-manager.sh" "$manager_client" "$manager_prompt" "$objective")"
 manager_env_args=("SQUAD_DEVKIT_YOLO=${SQUAD_DEVKIT_YOLO:-0}" "SQUAD_WORKER_VIEW=$view_opt")
+if (( continue_session == 1 )); then
+  manager_env_args+=("SQUAD_DEVKIT_MANAGER_CONTINUE=1")
+fi
+if [[ -n "$resume_session" ]]; then
+  manager_env_args+=("SQUAD_DEVKIT_MANAGER_RESUME=$resume_session")
+fi
 if [[ "$scout_source" == flag || "$scout_source" == env ]]; then
   manager_env_args+=("SQUAD_WORKER_SCOUT_ENGINE=$scout_engine_opt" "SQUAD_WORKER_SCOUT_MODEL=$scout_model_opt")
 fi
