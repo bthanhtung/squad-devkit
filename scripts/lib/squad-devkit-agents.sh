@@ -132,6 +132,15 @@ manager_start_command() {
       elif [[ -n "$permission_mode" && "$permission_mode" != default ]]; then
         arguments+=(--permission-mode "$permission_mode")
       fi
+      # --continue reopens the most recent conversation in the project;
+      # --resume <session-id> reopens one exact conversation. Every manager tab
+      # shares the project directory, so --continue would merge them: relaunch
+      # passes each tab its own --resume ID.
+      if [[ "${SQUAD_DEVKIT_MANAGER_RESUME:-}" =~ ^[0-9a-fA-F-]{8,64}$ ]]; then
+        arguments+=(--resume "$SQUAD_DEVKIT_MANAGER_RESUME")
+      elif [[ "${SQUAD_DEVKIT_MANAGER_CONTINUE:-}" == 1 ]]; then
+        arguments+=(--continue)
+      fi
       arguments+=(--append-system-prompt "$instructions")
       # The squad deck mod: an observe-only worker dashboard in this session.
       # An installed squad-deck plugin loads by itself: --plugin-dir would load it twice.

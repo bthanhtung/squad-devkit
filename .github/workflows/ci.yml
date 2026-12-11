@@ -97,6 +97,8 @@ jobs:
           bash tests/squad_platform_smoke.sh
           bash tests/squad_devkit_install_smoke.sh
           bash tests/squad_devkit_launcher_smoke.sh
+          bash tests/squad_devkit_tabs_smoke.sh
+          bash tests/squad_devkit_relaunch_smoke.sh
           bash tests/squad_surface_lint_smoke.sh
           bash tests/squad_devkit_workers_smoke.sh
           bash tests/squad_completions_smoke.sh

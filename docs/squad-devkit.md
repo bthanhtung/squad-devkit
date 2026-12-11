@@ -220,6 +220,10 @@ squad-devkit reload                           # refresh roles, links, views, and
 squad-devkit my-project --ghostty             # new Ghostty window instead of this terminal
 squad-devkit my-project --tmux [--no-attach]  # tmux session; re-running attaches
 squad-devkit my-project --dry-run             # print the manager command only
+squad-devkit my-project --continue            # reopen the latest conversation (Claude Code)
+squad-devkit my-project --resume <session-id> # reopen one exact conversation (Claude Code)
+squad-devkit tabs [--json]                    # running manager sessions and stale tabs
+squad-devkit relaunch [--stale|--all|<id>...] [--dry-run] [--yes]
 ```
 
 ### Update without restarting
@@ -265,6 +269,43 @@ another path). There:
 
 An explicit home directory argument is still refused, unless
 `SQUAD_DEVKIT_ALLOW_HOME=1` is set.
+
+### Manager tabs, stale files, and resuming a conversation
+
+`squad-devkit tabs` lists the manager sessions running on this machine: manager
+ID, PID, start time, project, herdr pane, client, the first 8 characters of the
+Claude Code session ID, and a `STALE` column. A tab is stale when a file it read
+at startup changed after it started: `.squad/roles/manager-devkit.md`, the
+installed `templates/devkit/manager-devkit.md`, the devkit config,
+`telegram.env`, or the project's `CLAUDE.md`. A stale tab keeps the old role
+prompt and config until it is restarted; `STALE=yes` names the changed files.
+`--json` prints the same rows as one JSON array (`manager`, `pid`, `client`,
+`started`, `started_epoch`, `project`, `pane`, `sessionId`, `stale`, `changed`).
+Listing never signals a process. Pane mapping uses herdr only.
+
+Restart stale tabs with `squad-devkit relaunch` (defaults to stale tabs; `--all`
+takes every idle manager, or pass manager IDs). It skips the tab you call it
+from (`SQUAD_MANAGER_ID`), tabs whose agent is working, and tabs without a
+readable Claude Code session ID. Unless `--yes` is given it asks first; a
+non-terminal stdin without `--yes` exits 2. For each tab it types `/exit` and
+Enter, waits up to `SQUAD_DEVKIT_RELAUNCH_WAIT` seconds (default 30) for the
+manager to exit — it never kills a process — then types
+`squad-devkit --resume <session-id>` and Enter. `--dry-run` prints the plan and
+types nothing.
+
+Relaunch resumes each tab's **own** conversation with `--resume <session-id>`,
+not `--continue`. Every manager tab of a project shares one project directory,
+so `claude --continue` reopens the same most-recent conversation in every tab.
+
+The session ID is read from
+`${SQUAD_DEVKIT_CLAUDE_SESSIONS_DIR:-${CLAUDE_CONFIG_DIR:-~/.claude}/sessions}/<pid>.json`
+(`.sessionId`), trying the manager pid and then its `claude` child pids: the
+wrapper's child is the Claude process. The ID must match
+`^[0-9a-fA-F-]{8,64}$` before it is used, and a malformed or missing ID means
+the tab is left alone; relaunch never falls back to `--continue`.
+
+`--continue` and `--resume <session-id>` work for a Claude Code manager only;
+with any other manager they exit 2. The two options are mutually exclusive.
 
 A single argument of three or more words that names no project is taken as the
 objective, so `squad-devkit "check prod logs from 26/10 to 27/10"` works from
