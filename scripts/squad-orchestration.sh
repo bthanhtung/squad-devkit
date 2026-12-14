@@ -16,6 +16,10 @@ done
 script_dir="$(cd -P "$(dirname "$source_file")" && pwd)"
 script_path="$script_dir/$(basename "$source_file")"
 source "$script_dir/lib/squad-platform.sh"
+if [[ -f "$script_dir/lib/squad-cost.sh" ]]; then
+  # shellcheck source=lib/squad-cost.sh
+  source "$script_dir/lib/squad-cost.sh"
+fi
 
 saved_tty=""
 reloading_on_hup=0
@@ -1216,6 +1220,13 @@ W_ASK_AGE=()
 W_ROUND_REASON=()
 W_DEPS=()
 W_MGR=()
+W_REASON=()
+W_EXIT=()
+W_PATCH=()
+W_TOK_IN=()
+W_TOK_CACHED=()
+W_TOK_OUT=()
+W_ACTUAL_MODEL=()
 SM_LIST=()
 
 P_NAME=()
@@ -1330,6 +1341,13 @@ W_STARTED=()
   W_MGR=()
   W_TITLE=()
   W_PREV_STATE=()
+  W_REASON=()
+  W_EXIT=()
+  W_PATCH=()
+  W_TOK_IN=()
+  W_TOK_CACHED=()
+  W_TOK_OUT=()
+  W_ACTUAL_MODEL=()
   SM_LIST=()
 
   P_NAME=()
@@ -1380,14 +1398,16 @@ W_STARTED=()
   local raw_report=()
   local raw_verdict=()
   local raw_role=() raw_parent=() raw_depth=() raw_mgr=() raw_round=() raw_title=() raw_act=() raw_owned=()
+  local raw_reason=() raw_exit=() raw_patch=() raw_tok_in=() raw_tok_cached=() raw_tok_out=() raw_actual_model=()
 
   local status_file line k v
   if [[ -d "$workers_dir" ]]; then
     for status_file in "$workers_dir"/*.status; do
       [[ -e "$status_file" ]] || continue
       local f_worker="" f_started="" f_finished="" f_plan="" f_state="" f_pid=""
-      local f_engine="" f_model="" f_tok_in="" f_tok_out="" f_tokens="" f_worktree=""
+      local f_engine="" f_model="" f_tok_in="" f_tok_cached="" f_tok_out="" f_tokens="" f_worktree=""
       local f_role="" f_parent="" f_depth="" f_manager="" f_title="" f_act="" f_owned=""
+      local f_reason="" f_exit="" f_patch="" f_actual_model=""
       local f_gates=""
       local f_loop_iter=""
       local f_loop_max=""
@@ -1403,7 +1423,7 @@ W_STARTED=()
         [[ "$line" == *=* ]] || continue
         k="${line%%=*}"
         case "$k" in
-          worker|started|finished|plan|state|pid|engine|model|model_tier|gates|loop_iter|loop_max|attempt|cost_usd|cost_status|plan_task|sandbox|report|verdict|verify|scope_violation|merged|discarded|log|tokens_in|tokens_out|tokens|worktree|role|parent|depth|manager|title|activity|owned) ;;
+          worker|started|finished|plan|state|pid|engine|model|model_tier|gates|loop_iter|loop_max|attempt|cost_usd|cost_status|plan_task|sandbox|report|verdict|verify|scope_violation|merged|discarded|log|tokens_in|tokens_cached|tokens_out|tokens|worktree|role|parent|depth|manager|title|activity|owned|reason|exit|patch|actual_model) ;;
           *) continue ;;
         esac
         sanitize_text "${line#*=}"
@@ -1424,8 +1444,13 @@ W_STARTED=()
           discarded)       f_discarded="$v" ;;
           log)             f_log="$v" ;;
           tokens_in)       f_tok_in="$v" ;;
+          tokens_cached)   f_tok_cached="$v" ;;
           tokens_out)      f_tok_out="$v" ;;
           tokens)          f_tokens="$v" ;;
+          actual_model)    f_actual_model="$v" ;;
+          reason)          f_reason="$v" ;;
+          exit)            f_exit="$v" ;;
+          patch)           f_patch="$v" ;;
           worktree)        f_worktree="$v" ;;
           role)            f_role="$v" ;;
           parent)          f_parent="$v" ;;
@@ -1508,6 +1533,13 @@ W_STARTED=()
         raw_loop_max[$found_idx]="$f_loop_max"
         raw_loop_iter[$found_idx]="$f_loop_iter"
         raw_gates[$found_idx]="$f_gates"
+        raw_reason[$found_idx]="$f_reason"
+        raw_exit[$found_idx]="$f_exit"
+        raw_patch[$found_idx]="$f_patch"
+        raw_tok_in[$found_idx]="${clean_in:-0}"
+        raw_tok_cached[$found_idx]="${f_tok_cached//[^0-9]/}"
+        raw_tok_out[$found_idx]="${clean_out:-0}"
+        raw_actual_model[$found_idx]="$f_actual_model"
         prev_started[$found_idx]=-1
         prev_state[$found_idx]=""
         prev_verify[$found_idx]=""
@@ -1540,6 +1572,13 @@ W_STARTED=()
         raw_loop_max[$found_idx]="$f_loop_max"
         raw_loop_iter[$found_idx]="$f_loop_iter"
         raw_gates[$found_idx]="$f_gates"
+          raw_reason[$found_idx]="$f_reason"
+          raw_exit[$found_idx]="$f_exit"
+          raw_patch[$found_idx]="$f_patch"
+          raw_tok_in[$found_idx]="${clean_in:-0}"
+          raw_tok_cached[$found_idx]="${f_tok_cached//[^0-9]/}"
+          raw_tok_out[$found_idx]="${clean_out:-0}"
+          raw_actual_model[$found_idx]="$f_actual_model"
           raw_finished[$found_idx]="$f_finished"
           raw_plan[$found_idx]="$f_plan"
           raw_state[$found_idx]="$f_state"
@@ -1723,6 +1762,13 @@ W_STARTED=()
       W_REPORT[$w_idx]="${raw_report[$ri]:-}"
       W_VERDICT[$w_idx]="${raw_verdict[$ri]:-}"
       W_OWNED[$w_idx]="${raw_owned[$ri]:-}"
+      W_REASON[$w_idx]="${raw_reason[$ri]:-}"
+      W_EXIT[$w_idx]="${raw_exit[$ri]:-}"
+      W_PATCH[$w_idx]="${raw_patch[$ri]:-}"
+      W_TOK_IN[$w_idx]="${raw_tok_in[$ri]:-0}"
+      W_TOK_CACHED[$w_idx]="${raw_tok_cached[$ri]:-0}"
+      W_TOK_OUT[$w_idx]="${raw_tok_out[$ri]:-0}"
+      W_ACTUAL_MODEL[$w_idx]="${raw_actual_model[$ri]:-}"
       W_PREV_STATE[$w_idx]="${prev_state[$ri]:-}"
       prev_state[$w_idx]="${prev_state[$ri]}"
       prev_verify[$w_idx]="${prev_verify[$ri]}"
@@ -1742,6 +1788,7 @@ W_STARTED=()
   TOTAL_WORKERS="${#W_NAME[@]}"
 
   # Finalize worker fields and aggregate counts
+  local cost_batch_input=""
   local wi=0
   while (( wi < TOTAL_WORKERS )); do
     local st="${W_STATE[$wi]}"
@@ -1881,8 +1928,27 @@ W_STARTED=()
     W_MSG_RECENT[$wi]=0
     W_DEPS[$wi]=""
 
+    if [[ -z "${W_COST_STATUS[$wi]:-}" || "${W_COST_STATUS[$wi]:-}" == unknown ]]; then
+      local est_m="${W_ACTUAL_MODEL[$wi]:-${W_MODEL[$wi]:-}}"
+      local est_in="${W_TOK_IN[$wi]:-0}" est_cached="${W_TOK_CACHED[$wi]:-0}" est_out="${W_TOK_OUT[$wi]:-0}"
+      if [[ -n "$est_m" ]] && (( est_in + est_out > 0 )); then
+        (( est_in >= est_cached )) || est_cached=0
+        cost_batch_input+="${wi}"$'\t'"${est_m}"$'\t'"${est_in}"$'\t'"${est_cached}"$'\t'"${est_out}"$'\n'
+      fi
+    fi
+
     wi=$(( wi + 1 ))
   done
+
+  if [[ -n "$cost_batch_input" ]] && declare -F squad_cost_batch_estimate >/dev/null 2>&1; then
+    local b_idx="" b_usd=""
+    while IFS=$'\t' read -r b_idx b_usd; do
+      if [[ "$b_idx" =~ ^[0-9]+$ && -n "$b_usd" ]]; then
+        printf -v "W_COST[$b_idx]" '%.4f' "$b_usd" 2>/dev/null || W_COST[$b_idx]="$b_usd"
+        W_COST_STATUS[$b_idx]="estimated"
+      fi
+    done < <(printf '%s' "$cost_batch_input" | squad_cost_batch_estimate)
+  fi
 
   # Aggregate child counts and branch tokens into parent sub-managers
   wi=0
@@ -5458,6 +5524,64 @@ build_list_frame() {
 }
 
 # Master-Detail Live View for [w] swarm.
+# Strip leading model/profile selection boilerplate from worker title.
+clean_worker_title() {
+  local raw="${1:-}" cleaned=""
+  cleaned="$raw"
+  if [[ "$cleaned" =~ ^(Codex|Claude|OpenCode|Gemini|Grok)[[:space:]]+.*profile[.,:]?[[:space:]]* ]]; then
+    cleaned="$(printf '%s' "$cleaned" | sed -E 's/^(Codex|Claude|OpenCode|Gemini|Grok)[[:space:]]+.*profile[.,:]?[[:space:]]*((High|Moderate|Low)[[:space:]]+risk[^.,]*[.,][[:space:]]*)?//')"
+  fi
+  cleaned="${cleaned#"${cleaned%%[![:space:]]*}"}"
+  [[ -n "$cleaned" ]] || cleaned="$raw"
+  REPLY="$cleaned"
+}
+
+# Summarize diff stat from a worker's patch file into REPLY (e.g. "3f +120/-18").
+load_worker_diff_stat() {
+  local i="$1" p="${W_PATCH[$1]:-}"
+  REPLY=""
+  [[ -n "$p" && -f "$p" && -r "$p" && -s "$p" ]] || return 0
+  REPLY="$(awk '
+    /^diff --git / { files++ }
+    /^\+[^+]/ { add++ }
+    /^-[^-]/ { del++ }
+    END {
+      if (files > 0 || add > 0 || del > 0) {
+        printf "%df +%d/-%d", files+0, add+0, del+0
+      }
+    }
+  ' "$p" 2>/dev/null || true)"
+}
+
+# Build concise failure reason from gates, verify, reason, and exit code into REPLY.
+worker_failure_summary() {
+  local i="$1" gates="${W_GATES[$1]:-}" failed_gates="" g=""
+  REPLY=""
+  if [[ -n "$gates" ]]; then
+    local IFS=','
+    for g in $gates; do
+      case "$g" in
+        *:fail) failed_gates+="${failed_gates:+,}${g%:fail}" ;;
+      esac
+    done
+  fi
+  if [[ -n "$failed_gates" ]]; then
+    REPLY="gates fail: $failed_gates"
+  elif [[ "${W_VERIFY[$i]:-}" == fail || "${W_VERIFY[$i]:-}" == timeout ]]; then
+    REPLY="verify ${W_VERIFY[$i]}"
+  fi
+  if [[ -n "${W_REASON[$i]:-}" ]]; then
+    local r="${W_REASON[$i]}"
+    if [[ -n "$REPLY" && "$r" != "$REPLY" ]]; then
+      REPLY="$REPLY · $r"
+    elif [[ -z "$REPLY" ]]; then
+      REPLY="$r"
+    fi
+  elif [[ -n "${W_EXIT[$i]:-}" && "${W_EXIT[$i]}" != "0" ]]; then
+    REPLY="${REPLY:+$REPLY · }exit ${W_EXIT[$i]}"
+  fi
+}
+
 g2_sp() { REPLY="${SPACES_PAD:0:$1}"; }
 g2_rep() { local s="" k; for (( k=0; k<$2; k++ )); do s+="$1"; done; REPLY="$s"; }
 
@@ -5484,7 +5608,7 @@ g2_worker_tail() {
   local fallback=()
   G2_TAIL_LINES=()
   [[ -n "$path" && -f "$path" && -r "$path" ]] || return 0
-  raw="$(tail -n 30 "$path" 2>/dev/null | tr -d '\r' | sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g; s/[[:cntrl:]]//g')"
+  raw="$(tail -n 40 "$path" 2>/dev/null | tr -d '\r' | sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g; s/[[:cntrl:]]//g')"
   while IFS= read -r line; do
     line="${line#"${line%%[![:space:]]*}"}"
     [[ -n "$line" ]] || continue
@@ -5500,6 +5624,10 @@ g2_worker_tail() {
       fi
       [[ -n "$parsed" ]] || continue
       line="$parsed"
+    fi
+    # Skip bare shell wrapper lines like "$ /bin/zsh -lc \" when other output exists.
+    if [[ "$line" =~ ^\$[[:space:]]+(/bin/)?(z|ba)?sh[[:space:]]+-lc[[:space:]]+\\*$ ]]; then
+      continue
     fi
     G2_TAIL_LINES[${#G2_TAIL_LINES[@]}]="$line"
   done <<< "$raw"
@@ -5523,7 +5651,12 @@ g2_worker_status() {
   case "${W_STATE[$i]}" in
     running) G2_ICON="●";;
     completed) G2_ICON="✓";;
-    failed|lost) G2_ICON="✗";;
+    failed|lost)
+      G2_ICON="✗"
+      if [[ "${W_STATE[$i]}" == failed && -n "${W_EXIT[$i]:-}" && "${W_EXIT[$i]}" != "0" ]]; then
+        G2_STATUS="failed (exit ${W_EXIT[$i]})"
+      fi
+      ;;
     stopped) G2_ICON="■";;
   esac
   if [[ "${W_VERIFY[$i]:-}" == fail || "${W_VERIFY[$i]:-}" == timeout ]]; then
@@ -5544,18 +5677,29 @@ g2_worker_status() {
   fi
 }
 
-# Build a compact live sub-line for worker i (question / answer / error / activity / owns).
+# Build a compact live sub-line for worker i (question / scope / failure / activity / changes / title).
 g2_worker_subline() {
   local i="$1" h t=""
-  for (( h=${#H_TS[@]}-1; h>=0; h-- )); do
-    if [[ "${H_TYPE[$h]}" == QUESTION && "${H_FROM[$h]}" == "${W_NAME[$i]}" ]]; then
-      clean_msg_preview QUESTION "${H_BODY[$h]}"; REPLY="? $REPLY"; return
-    elif [[ "${H_TYPE[$h]}" == ANSWER && "${H_TO[$h]}" == "${W_NAME[$i]}" ]]; then
-      clean_msg_preview ANSWER "${H_BODY[$h]}"; REPLY="↳ $REPLY"; return
-    fi
-  done
+  if [[ "${W_ASKING[$i]:-0}" == 1 ]]; then
+    for (( h=${#H_TS[@]}-1; h>=0; h-- )); do
+      if [[ "${H_TYPE[$h]}" == QUESTION && "${H_FROM[$h]}" == "${W_NAME[$i]}" ]]; then
+        clean_msg_preview QUESTION "${H_BODY[$h]}"; REPLY="? $REPLY"; return
+      fi
+    done
+  fi
   if [[ -n "${W_SCOPE_VIOLATION[$i]:-}" ]]; then
     REPLY="✗ scope: ${W_SCOPE_VIOLATION[$i]}"; return
+  fi
+  if [[ "${W_STATE[$i]}" == failed || "${W_STATE[$i]}" == lost || "${W_VERIFY[$i]:-}" == fail || "${W_VERIFY[$i]:-}" == timeout ]]; then
+    worker_failure_summary "$i"; local freason="$REPLY"
+    load_worker_diff_stat "$i"; local dstat="$REPLY"
+    if [[ -n "$freason" && -n "$dstat" ]]; then
+      REPLY="✗ $freason · $dstat"; return
+    elif [[ -n "$freason" ]]; then
+      REPLY="✗ $freason"; return
+    elif [[ -n "$dstat" ]]; then
+      REPLY="$dstat"; return
+    fi
   fi
   if [[ "${W_STATE[$i]}" == running ]]; then
     if (( W_IS_STALE[i] == 1 )); then
@@ -5564,14 +5708,24 @@ g2_worker_subline() {
     elif [[ -n "${W_ACTIVITY[$i]:-}" ]]; then
       t="§ ${W_ACTIVITY[$i]}"
     elif [[ -n "${W_TITLE[$i]:-}" ]]; then
-      t="§ ${W_TITLE[$i]}"
+      clean_worker_title "${W_TITLE[$i]}"
+      t="§ ${REPLY}"
     else
       t="§ running"
     fi
     REPLY="$t"; return
   fi
+  load_report_facts "$i"; local chg="${REPLY_CHANGED:-}"
+  load_worker_diff_stat "$i"; local dstat="$REPLY"
+  if [[ -n "$dstat" && -n "$chg" ]]; then
+    REPLY="$dstat · $chg"; return
+  elif [[ -n "$chg" ]]; then
+    REPLY="$chg"; return
+  elif [[ -n "$dstat" ]]; then
+    REPLY="$dstat"; return
+  fi
   if [[ -n "${W_TITLE[$i]:-}" ]]; then
-    REPLY="${W_TITLE[$i]}"; return
+    clean_worker_title "${W_TITLE[$i]}"; return
   fi
   if [[ -n "${W_OWNED[$i]:-}" ]]; then
     REPLY="owns: ${W_OWNED[$i]//,/, }"; return
@@ -5634,7 +5788,12 @@ build_g2_frame() {
           ;;
       esac
       if (( wi == rank )); then
-        if (( g2_attention_only == 1 && wi > 2 )); then continue; fi
+        case "${g2_filter_mode:-0}" in
+          1) (( wi <= 2 )) || continue ;;
+          2) (( wi == 1 )) || continue ;;
+          3) (( wi == 2 )) || continue ;;
+          4) (( wi == 3 )) || continue ;;
+        esac
         ordered[${#ordered[@]}]="$i"
         ordered_rank[${#ordered_rank[@]}]="$wi"
         if (( wi <= 2 )); then attn_n=$(( attn_n + 1 ))
@@ -5686,7 +5845,12 @@ build_g2_frame() {
     step_index=$(( step_index + 1 ))
   done
   step_text+=" · ${c_manager}${MANAGER_ID}${reset} (${manager_state})"
-  (( g2_attention_only == 0 )) || step_text+=" · ${c_asking}[filter: attention]${reset}"
+  case "${g2_filter_mode:-0}" in
+    1) step_text+=" · ${c_asking}[filter: attention]${reset}" ;;
+    2) step_text+=" · ${c_failed}[filter: failed]${reset}" ;;
+    3) step_text+=" · ${c_asking}[filter: unmerged]${reset}" ;;
+    4) step_text+=" · ${c_running}[filter: running]${reset}" ;;
+  esac
   clamp_line "$step_text" "$columns"
   headers[2]="$REPLY"
 
@@ -5715,7 +5879,11 @@ build_g2_frame() {
       else out_str=" · out ${REPLY} ago"; fi
     fi
     local spin_tag=""; [[ "${W_STATE[$sel_i]}" != running ]] || spin_tag=" (§)"
-    lv_rows+=("Status   |${G2_ICON} ${G2_STATUS}${spin_tag} · ${e_str}${out_str}"); lv_clrs+=("$G2_CLR")
+    local merge_tag=""
+    if [[ -n "${W_MERGE_STATE[$sel_i]:-}" && "$G2_STATUS" != "${W_MERGE_STATE[$sel_i]}" && "$G2_STATUS" != "ready to merge" ]]; then
+      merge_tag=" · ${W_MERGE_STATE[$sel_i]}"
+    fi
+    lv_rows+=("Status   |${G2_ICON} ${G2_STATUS}${spin_tag}${merge_tag} · ${e_str}${out_str}"); lv_clrs+=("$G2_CLR")
     local r_model="${W_MODEL[$sel_i]:-${W_MODEL_TIER[$sel_i]:-unknown}}"
     local r_meta="attempt ${W_ATTEMPT[$sel_i]:-1}"
     [[ -z "${W_LOOP_MAX[$sel_i]:-}" ]] || r_meta+=" · loop ${W_LOOP_ITER[$sel_i]:-0}/${W_LOOP_MAX[$sel_i]}"
@@ -5728,7 +5896,12 @@ build_g2_frame() {
       wcost="\$${W_COST[$sel_i]} (${ctag})"
     fi
     lv_rows+=("Usage    |${wtok} tokens · ${wcost}"); lv_clrs+=("")
-    lv_rows+=("Task     |${W_TITLE[$sel_i]:-No title}"); lv_clrs+=("")
+    clean_worker_title "${W_TITLE[$sel_i]:-No title}"
+    lv_rows+=("Task     |${REPLY}"); lv_clrs+=("")
+    if [[ "${W_STATE[$sel_i]}" == failed || "${W_STATE[$sel_i]}" == lost || "${W_STATE[$sel_i]}" == stopped || "${W_VERIFY[$sel_i]:-}" == fail || "${W_VERIFY[$sel_i]:-}" == timeout ]]; then
+      worker_failure_summary "$sel_i"
+      [[ -z "$REPLY" ]] || { lv_rows+=("Reason   |${REPLY}"); lv_clrs+=("$c_failed"); }
+    fi
     if [[ -n "${W_ACTIVITY[$sel_i]:-}" ]]; then
       lv_rows+=("Activity |${W_ACTIVITY[$sel_i]}"); lv_clrs+=("$c_running")
     fi
@@ -5741,8 +5914,17 @@ build_g2_frame() {
       lv_rows+=("Gates    |${wgates}"); lv_clrs+=("")
     fi
     load_report_facts "$sel_i"
-    if [[ -n "${REPLY_CHANGED:-}" ]]; then
-      lv_rows+=("Report   |${REPLY_CHANGED}"); lv_clrs+=("")
+    load_worker_diff_stat "$sel_i"; local dstat="$REPLY"
+    local chg_val=""
+    if [[ -n "$dstat" && -n "${REPLY_CHANGED:-}" ]]; then
+      chg_val="${dstat} · ${REPLY_CHANGED}"
+    elif [[ -n "$dstat" ]]; then
+      chg_val="$dstat"
+    elif [[ -n "${REPLY_CHANGED:-}" ]]; then
+      chg_val="${REPLY_CHANGED}"
+    fi
+    if [[ -n "$chg_val" ]]; then
+      lv_rows+=("Changes  |${chg_val}"); lv_clrs+=("")
     fi
     local tail_n=4
     (( body_h >= 22 )) && tail_n=6
@@ -5783,27 +5965,37 @@ build_g2_frame() {
     local liw=$(( lw - 4 )) riw=$(( rw - 4 ))
 
     # Left column: PLAN DAG (top) + WORKERS live list (bottom)
-    local left_col=() dag_max=2
-    (( body_h >= 20 )) || dag_max=1
-    local dag_show=${#dag[@]}
-    (( dag_show <= dag_max )) || dag_show=$dag_max
-    g2_rep "─" $(( lw - 12 )); left_col+=("${c_completed}┌ PLAN DAG ${REPLY}┐${reset}")
-    for (( j=0; j<dag_show; j++ )); do
-      g2_box_row "$liw" "$c_completed" "${dag[$j]}" "$c_completed"
-      left_col+=("$REPLY")
-    done
-    g2_rep "─" $(( lw - 2 )); left_col+=("${c_completed}└${REPLY}┘${reset}")
+    local left_col=()
+    if (( ${#T_ID[@]} == 0 )); then
+      local dag_line="PLAN DAG · no plan tasks"
+      [[ -z "${SWARM_STATE_BREAKDOWN:-}" ]] || dag_line+=" (${SWARM_STATE_BREAKDOWN})"
+      clamp_line "$dag_line" "$lw"
+      left_col+=("${dim}${REPLY}${reset}")
+    else
+      local dag_max=2
+      (( body_h >= 20 )) || dag_max=1
+      local dag_show=${#dag[@]}
+      (( dag_show <= dag_max )) || dag_show=$dag_max
+      g2_rep "─" $(( lw - 12 )); left_col+=("${c_completed}┌ PLAN DAG ${REPLY}┐${reset}")
+      for (( j=0; j<dag_show; j++ )); do
+        g2_box_row "$liw" "$c_completed" "${dag[$j]}" "$c_completed"
+        left_col+=("$REPLY")
+      done
+      g2_rep "─" $(( lw - 2 )); left_col+=("${c_completed}└${REPLY}┘${reset}")
+    fi
 
     local list_box_h=$(( body_h - ${#left_col[@]} ))
     local list_inner_h=$(( list_box_h - 2 ))
     (( list_inner_h >= 2 )) || list_inner_h=2
     local m_lines=() m_clrs=() sel_row=0 last_grp=-1 grp
     if (( ${#ordered[@]} == 0 )); then
-      if (( g2_attention_only == 1 )); then
-        m_lines+=("No workers needing attention · press [f] for all"); m_clrs+=("$dim")
-      else
-        m_lines+=("No workers yet · waiting for dispatch"); m_clrs+=("$dim")
-      fi
+      case "${g2_filter_mode:-0}" in
+        1) m_lines+=("No workers needing attention · press [f] for all"); m_clrs+=("$dim") ;;
+        2) m_lines+=("No failed workers · press [F] to cycle filter"); m_clrs+=("$dim") ;;
+        3) m_lines+=("No unmerged workers · press [F] to cycle filter"); m_clrs+=("$dim") ;;
+        4) m_lines+=("No running workers · press [F] to cycle filter"); m_clrs+=("$dim") ;;
+        *) m_lines+=("No workers yet · waiting for dispatch"); m_clrs+=("$dim") ;;
+      esac
     else
       local show_sub=1
       (( list_inner_h >= 8 )) || show_sub=0
@@ -5857,7 +6049,12 @@ build_g2_frame() {
     (( m_end <= m_total )) || m_end=$m_total
 
     local w_hdr=" WORKERS (${#ordered[@]}/${n}) · live telemetry "
-    (( g2_attention_only == 0 )) || w_hdr=" WORKERS (${#ordered[@]}/${n}) · attention only "
+    case "${g2_filter_mode:-0}" in
+      1) w_hdr=" WORKERS (${#ordered[@]}/${n}) · attention only " ;;
+      2) w_hdr=" WORKERS (${#ordered[@]}/${n}) · failed only " ;;
+      3) w_hdr=" WORKERS (${#ordered[@]}/${n}) · unmerged only " ;;
+      4) w_hdr=" WORKERS (${#ordered[@]}/${n}) · running only " ;;
+    esac
     g2_rep "─" $(( lw - 2 - ${#w_hdr} )); left_col+=("┌${w_hdr}${REPLY}┐")
     for (( r=m_start; r<m_end; r++ )); do
       g2_box_row "$liw" "${m_clrs[$r]}" "${m_lines[$r]}" ""
@@ -5924,12 +6121,17 @@ build_g2_frame() {
         esac
       done
     else
-      g2_rep "─" $(( bw - 12 )); body_lines+=("${c_completed}┌ PLAN DAG ${REPLY}┐${reset}")
-      g2_box_row "$biw" "$c_completed" "${dag[0]:-No plan tasks}" "$c_completed"; body_lines+=("$REPLY")
-      g2_rep "─" $(( bw - 2 )); body_lines+=("${c_completed}└${REPLY}┘${reset}")
+      if (( ${#T_ID[@]} == 0 )); then
+        local dag_line="PLAN DAG · no plan tasks"
+        [[ -z "${SWARM_STATE_BREAKDOWN:-}" ]] || dag_line+=" (${SWARM_STATE_BREAKDOWN})"
+        clamp_line "$dag_line" "$bw"
+        body_lines+=("${dim}${REPLY}${reset}")
+      else
+        g2_rep "─" $(( bw - 12 )); body_lines+=("${c_completed}┌ PLAN DAG ${REPLY}┐${reset}")
+        g2_box_row "$biw" "$c_completed" "${dag[0]:-No plan tasks}" "$c_completed"; body_lines+=("$REPLY")
+        g2_rep "─" $(( bw - 2 )); body_lines+=("${c_completed}└${REPLY}┘${reset}")
+      fi
 
-      local w_hdr=" WORKERS (${#ordered[@]}/${n}) "
-      g2_rep "─" $(( bw - 2 - ${#w_hdr} )); body_lines+=("┌${w_hdr}${REPLY}┐")
       local max_w_rows=$(( (body_h - 8) / 2 ))
       (( max_w_rows >= 2 )) || max_w_rows=2
       local w_start=0 w_sel=0
@@ -5942,6 +6144,15 @@ build_g2_frame() {
         if (( w_start + max_w_rows > ${#ordered[@]} )); then w_start=$(( ${#ordered[@]} - max_w_rows )); fi
       fi
       local w_end=$(( w_start + max_w_rows )); (( w_end <= ${#ordered[@]} )) || w_end=${#ordered[@]}
+      local w_hdr=" WORKERS (${#ordered[@]}/${n}) "
+      (( ${#ordered[@]} <= max_w_rows )) || w_hdr=" WORKERS (${#ordered[@]}/${n}) · $(( w_start + 1 ))-${w_end} "
+      case "${g2_filter_mode:-0}" in
+        1) w_hdr+="· attention only " ;;
+        2) w_hdr+="· failed only " ;;
+        3) w_hdr+="· unmerged only " ;;
+        4) w_hdr+="· running only " ;;
+      esac
+      g2_rep "─" $(( bw - 2 - ${#w_hdr} )); body_lines+=("┌${w_hdr}${REPLY}┐")
       for (( k=w_start; k<w_end; k++ )); do
         i="${ordered[$k]}"
         g2_worker_status "$i"
@@ -6003,7 +6214,12 @@ build_g2_frame() {
     clamp_line "$status" "$columns"; frame+="$REPLY"$'\n'
     if (( once == 0 )); then
       local flabel="[f] attention"
-      (( g2_attention_only == 0 )) || flabel="[f] show all"
+      case "${g2_filter_mode:-0}" in
+        1) flabel="[f] show all" ;;
+        2) flabel="[F] failed" ;;
+        3) flabel="[F] unmerged" ;;
+        4) flabel="[F] running" ;;
+      esac
       text="[c] cards  [g] graph  ${reset}${bold}[w] swarm${reset}${dim}  ${flabel}  [d] diff  [i] details  [q] quit"
       (( columns >= 65 )) || text="[c] [g] ${reset}${bold}[w]${reset}${dim} [f] [i] [q]"
       clamp_line "${dim}${text}${reset}" "$columns"
@@ -6043,10 +6259,18 @@ swarm_facts() {
   local columns="$1" lines="$2" mw="$1" n=${#W_NAME[@]} i j d newest=-1 plan='No plan' path='' mode=manual
   local running=0 done=0 known=0 unknown=0 estimated=0 sum=0 cost='' text='' state='' dep blocked found
   local waiting_names='' other='' maxdepth=0 rank wi urgent=-1
+  local st_run=0 st_ask=0 st_fail=0 st_vfail=0 st_ready=0 st_merged=0
   for (( i=0; i<n; i++ )); do
     if (( newest < 0 )) || (( W_STARTED[i] > W_STARTED[newest] )); then newest=$i; fi
     [[ "${W_STATE[$i]}" != running ]] || running=$(( running + 1 ))
     [[ "${W_STATE[$i]}" != completed ]] || done=$(( done + 1 ))
+    if [[ "${W_ASKING[$i]:-0}" == 1 ]]; then st_ask=$(( st_ask + 1 ))
+    elif [[ "${W_VERIFY[$i]:-}" == fail || "${W_VERIFY[$i]:-}" == timeout ]]; then st_vfail=$(( st_vfail + 1 ))
+    elif [[ "${W_STATE[$i]}" == failed || "${W_STATE[$i]}" == lost || -n "${W_SCOPE_VIOLATION[$i]:-}" ]]; then st_fail=$(( st_fail + 1 ))
+    elif [[ "${W_STATE[$i]}" == running ]]; then st_run=$(( st_run + 1 ))
+    elif [[ "${W_MERGE_STATE[$i]:-}" == merged ]]; then st_merged=$(( st_merged + 1 ))
+    elif [[ "${W_STATE[$i]}" == completed && -n "${W_WORKTREE[$i]:-}" && "${W_MERGE_STATE[$i]:-}" != discarded ]]; then st_ready=$(( st_ready + 1 ))
+    fi
     if [[ "${W_COST_STATUS[$i]:-}" != unknown && "${W_COST[$i]:-}" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
       sum="$(awk -v a="$sum" -v b="${W_COST[$i]}" 'BEGIN {printf "%.4f",a+b}')"; known=$(( known + 1 ))
       [[ "${W_COST_STATUS[$i]}" != estimated ]] || estimated=1
@@ -6082,9 +6306,19 @@ swarm_facts() {
     fi
   done
   fmt_human_count "${TOTAL_TOKENS:-0}"
-  local all_summary=""
-  (( n == ${#T_ID[@]} )) || all_summary=" · all $COMPLETED_COUNT/$n done"
-  clamp_line "$plan ▸ $mode · tasks $running running / $done done of ${#T_ID[@]}${all_summary} · $cost · $REPLY tok" "$columns"
+  SWARM_STATE_BREAKDOWN="${st_run} run"
+  (( st_ask == 0 )) || SWARM_STATE_BREAKDOWN+=" · ${st_ask} ask"
+  (( st_fail == 0 )) || SWARM_STATE_BREAKDOWN+=" · ${st_fail} fail"
+  (( st_vfail == 0 )) || SWARM_STATE_BREAKDOWN+=" · ${st_vfail} vfail"
+  (( st_ready == 0 )) || SWARM_STATE_BREAKDOWN+=" · ${st_ready} ready"
+  (( st_merged == 0 )) || SWARM_STATE_BREAKDOWN+=" · ${st_merged} merged"
+  if (( ${#T_ID[@]} == 0 )); then
+    clamp_line "$plan ▸ $mode · $n workers (${SWARM_STATE_BREAKDOWN}) · $cost · $REPLY tok" "$columns"
+  else
+    local all_summary=""
+    (( n == ${#T_ID[@]} )) || all_summary=" · all $COMPLETED_COUNT/$n done"
+    clamp_line "$plan ▸ $mode · tasks $running running / $done done of ${#T_ID[@]}${all_summary} · $cost · $REPLY tok" "$columns"
+  fi
   swarm_header="$REPLY"
   for (( i=0; i<${#T_ID[@]}; i++ )); do (( T_DEPTH[i] <= maxdepth )) || maxdepth=${T_DEPTH[$i]}; done
   for (( d=0; d<=maxdepth; d++ )); do
@@ -6817,7 +7051,7 @@ cycle_flow_filter() {
 selected_id=""
 selected_index=-1
 details_open=0
-g2_attention_only=0
+g2_filter_mode=0
 stop_pending=""
 action_message=""
 keys_hint=""
@@ -6946,7 +7180,8 @@ panel_key() {
       fi
       ;;
     i) details_open=$(( 1 - details_open )) ;;
-    f|F) [[ "$layout" == g2 ]] || return 1; g2_attention_only=$(( 1 - g2_attention_only )) ;;
+    f) [[ "$layout" == g2 ]] || return 1; if (( g2_filter_mode == 1 )); then g2_filter_mode=0; else g2_filter_mode=1; fi ;;
+    F) [[ "$layout" == g2 ]] || return 1; g2_filter_mode=$(( (g2_filter_mode + 1) % 5 )) ;;
     h)
       if [[ "$layout" == "list" ]]; then
         history_open=$(( 1 - history_open ))
@@ -6956,8 +7191,9 @@ panel_key() {
       ;;
     esc)
       if (( details_open == 1 )); then details_open=0
-g2_attention_only=0
+g2_filter_mode=0
       elif (( history_open == 1 )); then history_open=0
+      elif (( g2_filter_mode != 0 )); then g2_filter_mode=0
       elif [[ -z "$locked_root" ]]; then zoom_target=""; fi
       ;;
     d|r|s|m)
@@ -7014,7 +7250,7 @@ build_frame_templates() {
   terminal_columns; local cache_columns="$REPLY"
   terminal_lines; local cache_lines="$REPLY"
   local render_key="$layout:$cache_columns:$cache_lines:$zoom_target:$focus:$history_expanded:$flow_filter:$expand_earlier:$xmas_enabled:$AUTO_CLOSE_PINNED:$AUTO_CLOSE_COUNTING:$AUTO_CLOSE_REMAINING"
-  [[ "$layout" != g2 ]] || render_key+=":$selected_id:$g2_attention_only"
+  [[ "$layout" != g2 ]] || render_key+=":$selected_id:$g2_filter_mode"
   if (( details_open == 0 && history_open == 0 )); then
     if [[ "${base_render_key:-}" != "$render_key" ]]; then base_frame_valid=0; fi
     base_render_key="$render_key"

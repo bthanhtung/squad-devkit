@@ -2640,18 +2640,16 @@ if squad_has_jq; then
     cost_usd="$(printf '%.4f' "$reported_cost")"
     cost_status=reported
   else
-    prices_file="$(squad_cost_prices)"
-    if [[ -n "$prices_file" ]]; then
-      if ! squad_jq -e 'type == "object" and (.models | type == "object")' "$prices_file" >/dev/null 2>&1; then
-        echo "squad-worker: invalid prices file: $prices_file" >&2
-      else
-        estimate="$(squad_cost_estimate "$prices_file" "$actual_model" "$tokens_in" "$tokens_cached" "$tokens_out" || true)"
-        if [[ -z "$estimate" && "$actual_model" != "$model" ]]; then
-          estimate="$(squad_cost_estimate "$prices_file" "$model" "$tokens_in" "$tokens_cached" "$tokens_out" || true)"
-        fi
-        if [[ -n "$estimate" ]]; then cost_usd="$(printf '%.4f' "$estimate")"; cost_status=estimated; fi
-      fi
+    rc=0
+    estimate="$(squad_cost_resolve_estimate "$actual_model" "$tokens_in" "$tokens_cached" "$tokens_out")" || rc=$?
+    if (( rc == 2 )); then
+      echo "squad-worker: invalid prices file: $(squad_cost_prices)" >&2
+    elif [[ -z "$estimate" && "$actual_model" != "$model" ]]; then
+      rc=0
+      estimate="$(squad_cost_resolve_estimate "$model" "$tokens_in" "$tokens_cached" "$tokens_out")" || rc=$?
+      (( rc != 2 )) || echo "squad-worker: invalid prices file: $(squad_cost_prices)" >&2
     fi
+    if [[ -n "$estimate" ]]; then cost_usd="$(printf '%.4f' "$estimate")"; cost_status=estimated; fi
   fi
 fi
 

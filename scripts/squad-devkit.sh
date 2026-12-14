@@ -65,6 +65,7 @@ Without an objective the manager opens an interactive chat and asks for one firs
   --split-test  With --doctor, open and verify a monitor split
   --stats       Show run statistics for the last 30 days (--days N or --since N)
   --eval [RUN]  Score finished worker runs for the last 30 days (--days N)
+  --sync-prices Sync model pricing from models.dev and LiteLLM into ~/.squad/prices.json (or --project / --output PATH)
   --ghostty     Open the manager in a new Ghostty window instead of this terminal
   --tmux        Run the manager in a tmux session; re-running attaches to it
                 (or set SQUAD_DEVKIT_BACKEND=here|ghostty|tmux)
@@ -115,6 +116,8 @@ doctor=0
 split_test=0
 stats=0
 eval_runs=0
+sync_prices=0
+sync_prices_args=()
 stats_days=30
 devkit_action=""
 seen_positional=0
@@ -196,6 +199,29 @@ while (( $# > 0 )); do
     --setup) setup=1; reload_passthrough_args+=("$1") ;;
     --stats) stats=1 ;;
     --eval) eval_runs=1 ;;
+    --sync-prices) sync_prices=1 ;;
+    --project)
+      if (( sync_prices )); then
+        sync_prices_args+=("$1")
+      else
+        echo "Unknown option: $1" >&2; usage >&2; exit 2
+      fi
+      ;;
+    --output)
+      if (( sync_prices )) && (( $# >= 2 )) && [[ -n "$2" ]]; then
+        sync_prices_args+=("$1" "$2")
+        shift
+      else
+        echo "Missing or invalid value for $1" >&2; exit 2
+      fi
+      ;;
+    --output=*)
+      if (( sync_prices )); then
+        sync_prices_args+=("$1")
+      else
+        echo "Unknown option: $1" >&2; usage >&2; exit 2
+      fi
+      ;;
     --split-test) split_test=1 ;;
     --days|--since)
       if (( $# < 2 )) || [[ ! "$2" =~ ^[0-9]+$ ]] || (( ${#2} > 5 )); then echo "Invalid $1 value" >&2; exit 2; fi
@@ -846,6 +872,11 @@ run_doctor() {
 }
 
 if (( split_test && ! doctor )); then echo '--split-test requires --doctor' >&2; exit 2; fi
+if (( sync_prices )); then
+  source "$script_dir/lib/squad-cost.sh"
+  squad_cost_sync ${sync_prices_args[@]+"${sync_prices_args[@]}"}
+  exit $?
+fi
 if (( eval_runs )); then
   if [[ -n "$objective" ]]; then echo "Only one run name is allowed" >&2; exit 2; fi
   source "$script_dir/lib/squad-eval.sh"
