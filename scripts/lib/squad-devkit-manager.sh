@@ -201,7 +201,9 @@ rm -f "$handoff_marker"
 
 printf '\n\033[1m[squad-devkit] Claude Code stopped (%s). Handing over to %s as manager.\033[0m\n\n' \
   "$error" "$(manager_label "$fallback")" >&2
-handoff_message="Claude Code, the previous manager of this squad, stopped because it hit a limit ($error). You are now the manager, with the same squad ID. Read $PWD/$handoff_notes (recent conversation and task state), .squad/plans/, and squad task list. Workers that were running may have stopped with Claude Code: rerun unfinished tasks. Then tell the human briefly where things stand and continue the work."
+handoff_message="Claude Code, the previous manager of this squad, stopped because it hit a limit ($error). You are now the manager, with the same squad ID. Read $PWD/$handoff_notes (recent conversation and task state), .squad/plans/, and squad task list. Any workers already started under Claude Code still have SQUAD_WORKER_NOTIFY=exit and will not message your inbox when they finish, so inspect them directly with squad-worker --list and their .squad/workers/ status/report files instead of waiting on squad receive --wait for them; rerun unfinished tasks if needed. Then tell the human briefly where things stand and continue the work."
 status=0
+unset SQUAD_WORKER_NOTIFY
+export SQUAD_DEVKIT_MANAGER_CLIENT="$fallback"
 eval "$(manager_start_command "$fallback" "$(build_instructions "$fallback")" "$handoff_message")" || status=$?
 exit "$status"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Foreground scheduler; all launches and merges use the normal worker entry point.
-squad_dag_run() (
+squad_dag_run() {
   local launcher="$1" plan="" manager="${SQUAD_MANAGER_ID:-}" jobs=3 cap="" dry=0 merge=0
   local retries=' ' arg id entry header deps file state lock owner host pid started actual
-  local i j n count=0 active done_count launched_count progress workspace
-  local ids=() engines=() tiers=() roles=() owns=() verifies=() dependencies=() hashes=() states=() files=() launched=() children=() visited=()
+  local i j k n count=0 active done_count launched_count progress workspace reaped rpid dag_interrupted=0 wait_ticks status_list scan_out kind key val
+  local ids=() engines=() tiers=() roles=() owns=() verifies=() dependencies=() hashes=() states=() files=() launched=() running_pids=() running_tasks=() visited=()
   shift
   while (( $# )); do
     arg="$1"; shift
@@ -103,14 +103,91 @@ squad_dag_run() (
     else echo 'Another runner holds the plan lock'; exit 3; fi
   fi
   printf 'pid=%s\nhost=%s\nstarted=%s\n' "$$" "$host" "$(date +%s)" >"$lock/owner"
-  trap 'rm -f "$lock/owner"; rmdir "$lock" 2>/dev/null || true' EXIT
+  trap '
+    if (( dag_interrupted )); then
+      wait_ticks=0
+      while (( wait_ticks < 25 )); do
+        progress=0
+        for rpid in "${running_pids[@]+${running_pids[@]}}"; do
+          if kill -0 "$rpid" 2>/dev/null; then progress=1; break; fi
+        done
+        (( progress )) || break
+        sleep 0.2
+        wait_ticks=$((wait_ticks+1))
+      done
+      for rpid in "${running_pids[@]+${running_pids[@]}}"; do
+        if kill -0 "$rpid" 2>/dev/null; then kill -KILL "$rpid" 2>/dev/null || true; fi
+        wait "$rpid" 2>/dev/null || true
+      done
+    else
+      for rpid in "${running_pids[@]+${running_pids[@]}}"; do wait "$rpid" 2>/dev/null || true; done
+    fi
+    rm -f "$lock/owner"; rmdir "$lock" 2>/dev/null || true
+  ' EXIT
+  trap '
+    dag_interrupted=1
+    for rpid in "${running_pids[@]+${running_pids[@]}}"; do kill -TERM "$rpid" 2>/dev/null || true; done
+    exit 143
+  ' INT TERM
+  reap_children() {
+    local next_pids=() next_tasks=()
+    reaped=0
+    for ((k=0;k<${#running_pids[@]};k++)); do
+      rpid="${running_pids[k]}"
+      if kill -0 "$rpid" 2>/dev/null; then
+        next_pids+=("$rpid")
+        next_tasks+=("${running_tasks[k]}")
+      else
+        wait "$rpid" || true
+        reaped=$((reaped+1))
+      fi
+    done
+    running_pids=(${next_pids[@]+"${next_pids[@]}"})
+    running_tasks=(${next_tasks[@]+"${next_tasks[@]}"})
+  }
   while :; do
+    reap_children
+    scan_out=""
+    status_list="$(ls -t .squad/workers/*.status 2>/dev/null || true)"
+    if [[ -n "$status_list" ]]; then
+      scan_out="$(printf '%s\n' "$status_list" | awk -v target_plan="$plan" '
+        {
+          f = $0
+          if (f == "") next
+          cur_plan = ""; cur_pt = ""; cur_w = ""
+          while ((getline line < f) > 0) {
+            if (line ~ /^plan=/) cur_plan = substr(line, 6)
+            else if (line ~ /^plan_task=/) cur_pt = substr(line, 11)
+            else if (line ~ /^worker=/) cur_w = substr(line, 8)
+          }
+          close(f)
+          if (cur_plan == target_plan && cur_pt != "" && !(cur_pt in pt_seen)) {
+            pt_seen[cur_pt] = 1
+            print "PT\t" cur_pt "\t" f
+          }
+          if (cur_w != "" && !(cur_w in w_seen)) {
+            w_seen[cur_w] = 1
+            print "W\t" cur_w "\t" f
+          }
+        }
+      ' 2>/dev/null || true)"
+    fi
     active=0; done_count=0
     for ((i=0;i<count;i++)); do
+      progress=0
+      for ((k=0;k<${#running_tasks[@]};k++)); do
+        if [[ "${running_tasks[k]}" == "$i" ]]; then progress=1; break; fi
+      done
+      if (( progress )); then
+        files[i]=""
+        states[i]=running
+        active=$((active+1))
+        continue
+      fi
       file=""
-      while IFS= read -r arg; do
-        if [[ "$(status_get "$arg" plan)" == "$plan" && "$(status_get "$arg" plan_task)" == "${ids[i]}" ]]; then file="$arg"; break; fi
-      done < <(ls -t .squad/workers/*.status 2>/dev/null || true)
+      while IFS=$'\t' read -r kind key val; do
+        if [[ "$kind" == PT && "$key" == "${ids[i]}" ]]; then file="$val"; break; fi
+      done <<<"$scan_out"
       files[i]="$file"; state=ready
       if [[ -n "$file" ]]; then
         reconcile_status "$file"
@@ -152,9 +229,21 @@ squad_dag_run() (
         if [[ "$(status_get "${files[i]}" verify)" == pass ]]; then
           # --merge selects by worker ID: never let it select another plan's run.
           file=""
-          while IFS= read -r arg; do
-            [[ "$(status_get "$arg" worker)" != "${ids[i]}" ]] || { file="$arg"; break; }
-          done < <(ls -t .squad/workers/*.status 2>/dev/null || true)
+          status_list="$(ls -t .squad/workers/*.status 2>/dev/null || true)"
+          if [[ -n "$status_list" ]]; then
+            file="$(printf '%s\n' "$status_list" | awk -v target_w="${ids[i]}" '
+              {
+                f = $0
+                if (f == "") next
+                cur_w = ""
+                while ((getline line < f) > 0) {
+                  if (line ~ /^worker=/) cur_w = substr(line, 8)
+                }
+                close(f)
+                if (cur_w == target_w) { print f; exit }
+              }
+            ' 2>/dev/null || true)"
+          fi
           if [[ "$file" != "${files[i]}" ]]; then
             echo "Waiting on manager: ${ids[i]} has a newer run in another plan"; exit 3
           fi
@@ -165,7 +254,7 @@ squad_dag_run() (
       done
       (( progress == 0 )) || continue
     fi
-    children=(); launched_count=0
+    launched_count=0
     for ((i=0;i<count;i++)); do
       [[ "${states[i]}" == ready && "${launched[i]}" == 0 ]] || continue
       (( active < jobs && launched_count < cap )) || continue
@@ -173,11 +262,19 @@ squad_dag_run() (
       [[ -z "${owns[i]}" ]] || args+=(--own "${owns[i]}")
       [[ -z "${verifies[i]}" ]] || args+=(--verify "${verifies[i]}")
       "$launcher" "${args[@]}" &
-      children[${#children[@]}]=$!
+      running_pids+=("$!")
+      running_tasks+=("$i")
       launched[i]=1; active=$((active+1)); launched_count=$((launched_count+1)); progress=1
     done
     cap=$((cap-launched_count))
-    for pid in "${children[@]+${children[@]}}"; do wait "$pid" || true; done
+    if (( ${#running_pids[@]} > 0 )); then
+      while :; do
+        reap_children
+        (( reaped == 0 )) || break
+        sleep 0.2
+      done
+      continue
+    fi
     (( progress )) || exit 3
   done
-)
+}

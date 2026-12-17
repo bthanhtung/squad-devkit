@@ -1347,18 +1347,28 @@ if [[ "$action" == merge || "$action" == discard || "$action" == diff ]]; then
       echo "$target made no changes; removed its worktree."
     elif ! review_gate "$target" "$patch_file" "$home/$target"; then
       exit_status=3
-    elif apply_output="$(worktree_apply "$root" "$patch_file")"; then
-      worktree_remove "$root" "$target"
-      record_worktree_action merged
-      plan_record_action "$target" merged "${action_files:-0}" || true
-      echo "Merged $target into $root ($(git apply --numstat "$patch_file" | wc -l | tr -d ' ') files, uncommitted). Worktree removed."
     else
-      conflicted="$(printf '%s\n' "$apply_output" | sed -n "s/^Applied patch to '\(.*\)' with conflicts\.$/\1/p")"
-      echo "Merged $target into $root with conflicts; resolve the markers in:" >&2
-      printf '  %s\n' $conflicted >&2
-      echo "The worktree stays at $home/$target until you run squad-worker --discard $target." >&2
-      exit_status=1
-      [[ -z "$plan_slug" ]] || plan_record_action "$target" merged-conflicts "${action_files:-0}" || true
+      apply_status=0
+      apply_output="$(worktree_apply "$root" "$patch_file")" || apply_status=$?
+      if (( apply_status == 0 )); then
+        worktree_remove "$root" "$target"
+        record_worktree_action merged
+        plan_record_action "$target" merged "${action_files:-0}" || true
+        echo "Merged $target into $root ($(git apply --numstat "$patch_file" | wc -l | tr -d ' ') files, uncommitted). Worktree removed."
+      else
+        conflicted="$(printf '%s\n' "$apply_output" | sed -n "s/^Applied patch to '\(.*\)' with conflicts\.$/\1/p")"
+        if [[ -n "$conflicted" ]]; then
+          echo "Merged $target into $root with conflicts; resolve the markers in:" >&2
+          printf '  %s\n' $conflicted >&2
+          echo "The worktree stays at $home/$target until you run squad-worker --discard $target." >&2
+          exit_status=1
+          [[ -z "$plan_slug" ]] || plan_record_action "$target" merged-conflicts "${action_files:-0}" || true
+        else
+          [[ -z "$apply_output" ]] || printf '%s\n' "$apply_output" >&2
+          echo "Could not merge $target into $root (exit $apply_status)." >&2
+          exit_status=1
+        fi
+      fi
     fi
     rm -f "$patch_file"
   done
@@ -2541,6 +2551,8 @@ if (( status == 0 )); then
   # Watchdog: stop runs that exceed the time limit or stop producing output,
   # so a stuck worker reports back instead of leaving its pane pending.
   model_log_size=-1
+  model_checked=0
+  model_scans=0
   live_log_size=0
   live_updated=0
   live_pid=""
@@ -2549,8 +2561,13 @@ if (( status == 0 )); then
   while kill -0 "$engine_pid" 2>/dev/null; do
     sleep 1
     current_log_size="$(wc -c <"$log_file")"
-    if [[ "$current_log_size" != "$model_log_size" ]]; then
+    live_now="$(date +%s)"
+    if [[ "$current_log_size" != "$model_log_size" ]] && {
+       { (( model_scans < 3 )) && { [[ "$actual_model" == unknown ]] || [[ "$engine" == agy && "$configured_model" == unknown ]]; }; } ||
+       (( live_now - model_checked >= live_interval )); }; then
       model_log_size="$current_log_size"
+      model_checked="$live_now"
+      model_scans=$(( model_scans + 1 ))
       reported_model="$(squad_engine reported_models "$log_file")"
       model_changed=0
       if [[ -n "$reported_model" && "$reported_model" != "$actual_model" ]]; then
@@ -2567,7 +2584,6 @@ if (( status == 0 )); then
       fi
       [[ "$model_changed" == 0 ]] || write_status running
     fi
-    live_now="$(date +%s)"
     if [[ "$current_log_size" != "$live_log_size" ]] && (( live_now - live_updated >= live_interval )) &&
        { [[ -z "$live_pid" ]] || ! kill -0 "$live_pid" 2>/dev/null; }; then
       live_log_size="$current_log_size"

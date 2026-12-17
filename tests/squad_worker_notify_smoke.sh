@@ -53,6 +53,10 @@ EOF
 cat >"$test_bin/claude" <<'EOF'
 #!/usr/bin/env bash
 printf 'notify=%s\n' "${SQUAD_WORKER_NOTIFY:-unset}"
+if [[ "${FAKE_CLAUDE_HANDOFF:-0}" == 1 && -n "${SQUAD_MANAGER_ID:-}" ]]; then
+  mkdir -p .squad/managers
+  printf '{"error":"rate_limit"}\n' >".squad/managers/${SQUAD_MANAGER_ID}.handoff.json"
+fi
 EOF
 cat >"$test_bin/opencode" <<'EOF'
 #!/usr/bin/env bash
@@ -122,5 +126,12 @@ claude_output="$(cd "$project_directory" && "$launcher" claude 'You are the mana
 [[ "$claude_output" == *'notify=exit'* ]] || fail
 opencode_output="$(cd "$project_directory" && "$launcher" opencode 'You are the manager.' 2>"$temp_directory/manager-opencode.err")"
 [[ "$opencode_output" == *'notify=unset'* ]] || fail
+
+# Fallback handoff from Claude must unset SQUAD_WORKER_NOTIFY so fallback workers still notify.
+handoff_output="$(cd "$project_directory" && FAKE_CLAUDE_HANDOFF=1 SQUAD_DEVKIT_FALLBACK_MANAGER=opencode "$launcher" claude 'You are the manager.' 2>"$temp_directory/manager-handoff.err")"
+[[ "$handoff_output" == *'notify=exit'* ]] || fail
+[[ "$handoff_output" == *'notify=unset'* ]] || fail
+grep -q 'SQUAD_WORKER_NOTIFY=exit' "$temp_directory/manager-handoff.err" || true
+grep -q 'squad-worker --list' "$repo_root/scripts/lib/squad-devkit-manager.sh" || fail
 
 echo "squad_worker_notify_smoke: ok"

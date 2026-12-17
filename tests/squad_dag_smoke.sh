@@ -38,14 +38,21 @@ done
 source "$REPO/scripts/lib/squad-plan.sh"
 hash="$(plan_task_entry "$plan" "$id" | shasum -a 256 | awk '{print $1}')"
 echo "$id start" >>calls
-sleep "${DELAY:-0}"
+echo "$$" >>child.pids
+task_delay="${DELAY:-0}"
+case "$id" in
+  slow) task_delay="${DELAY_SLOW:-$task_delay}" ;;
+  fast) task_delay="${DELAY_FAST:-$task_delay}" ;;
+  after-fast) task_delay="${DELAY_AFTER_FAST:-$task_delay}" ;;
+esac
+sleep "$task_delay"
 printf 'worker=%s\nplan=%s\nplan_task=%s\nplan_task_sha256=%s\nstate=%s\nverify=pass\n' "$id" "$plan" "$id" "$hash" "${RESULT:-done}" >".squad/workers/$id.status"
 echo "$id end" >>calls
 WORKER
 chmod +x worker
 export REPO="$repo"
 worker="$tmp/worker"
-run() { squad_dag_run "$worker" "$@" >out 2>&1; }
+run() ( squad_dag_run "$worker" "$@" >out 2>&1 )
 expect() { local wanted="$1"; shift; local rc=0; run "$@" || rc=$?; [[ "$rc" == "$wanted" ]] || { cat out; exit 1; }; }
 expect 3 --run-plan plan.md --manager mgr --dry-run
 grep -q 'a.*ready.*codex strong' out
@@ -130,7 +137,7 @@ run --run-plan parallel.md --manager mgr --jobs 1 &
 runner=$!
 for ((n=0;n<100;n++)); do [[ -f calls ]] && break; sleep 0.05; done
 rc=0
-squad_dag_run "$worker" --run-plan parallel.md --manager mgr >second 2>&1 || rc=$?
+( squad_dag_run "$worker" --run-plan parallel.md --manager mgr >second 2>&1 ) || rc=$?
 [[ "$rc" == 3 ]]
 grep -q 'Another runner' second
 wait "$runner" || [[ "$?" == 3 ]]
@@ -143,6 +150,56 @@ expect 3 --run-plan parallel.md --manager mgr --dry-run
 printf 'pid=99999999\nhost=%s\nstarted=1\n' "$(hostname -s)" >"$lock/owner"
 expect 3 --run-plan parallel.md --manager mgr --dry-run
 [[ ! -d "$lock" ]]
+# A fast task unblocks and runs its dependent without waiting for a slower sibling.
+rm -f .squad/workers/*.status calls
+cat >nobarrier.md <<'PLAN'
+## Tasks
+- slow (codex strong, dev): slow. Files: slow.txt. Depends on: none. Verify: `true`
+- fast (codex strong, dev): fast. Files: fast.txt. Depends on: none. Verify: `true`
+- after-fast (codex strong, dev): after-fast. Files: after-fast.txt. Depends on: fast. Verify: `true`
+PLAN
+export DELAY_SLOW=1.5 DELAY_FAST=0.1 DELAY_AFTER_FAST=0.1
+expect 0 --run-plan nobarrier.md --manager mgr --jobs 2 --merge-if-green
+unset DELAY_SLOW DELAY_FAST DELAY_AFTER_FAST
+after_line="$(grep -n '^after-fast end$' calls | cut -d: -f1)"
+slow_line="$(grep -n '^slow end$' calls | cut -d: -f1)"
+[[ -n "$after_line" && -n "$slow_line" && "$after_line" -lt "$slow_line" ]] || { cat calls; exit 1; }
+# worktree_unlock must never remove a lock owned by another PID; worktree_lock reclaims stale local locks.
+source "$repo/scripts/lib/squad-worktree.sh"
+wt_lock_dir="$tmp/wt-lock-test"
+mkdir -p "$wt_lock_dir/.lock"
+printf 'pid=99999999\nhost=foreign.invalid\n' >"$wt_lock_dir/.lock/owner"
+worktree_unlock "$wt_lock_dir"
+[[ -d "$wt_lock_dir/.lock" ]] || { echo "worktree_unlock removed foreign lock"; exit 1; }
+printf 'pid=99999999\nhost=%s\n' "$(hostname -s 2>/dev/null || uname -n)" >"$wt_lock_dir/.lock/owner"
+worktree_lock "$wt_lock_dir"
+[[ -f "$wt_lock_dir/.lock/owner" ]] && grep -qx "pid=$$" "$wt_lock_dir/.lock/owner"
+worktree_unlock "$wt_lock_dir"
+[[ ! -d "$wt_lock_dir/.lock" ]]
+rm -rf "$wt_lock_dir"
+wt_pub_dir="$tmp/wt-pub-fail"
+if (mv() { return 1; }; worktree_lock "$wt_pub_dir" >/dev/null 2>&1); then
+  echo "worktree_lock succeeded despite owner publication failure"
+  exit 1
+fi
+[[ ! -d "$wt_pub_dir/.lock" ]]
+rm -rf "$wt_pub_dir"
+# squad_dag_run terminates children and releases lock promptly on TERM.
+rm -f .squad/workers/*.status calls child.pids
+export DELAY=30
+squad_dag_run "$worker" --run-plan parallel.md --manager mgr --jobs 1 >out 2>&1 &
+term_runner=$!
+for ((n=0;n<100;n++)); do [[ -f child.pids ]] && break; sleep 0.05; done
+kill -TERM "$term_runner" 2>/dev/null || true
+term_rc=0
+wait "$term_runner" || term_rc=$?
+(( term_rc != 0 ))
+child_pid="$(head -n 1 child.pids)"
+[[ -n "$child_pid" ]]
+if kill -0 "$child_pid" 2>/dev/null; then echo "child still alive after TERM"; exit 1; fi
+term_lock=".squad/run-plan/$(printf '%s' "$tmp/parallel.md" | shasum -a 256 | awk '{print $1}').lock"
+[[ ! -d "$term_lock" ]]
+unset DELAY
 # Exercise the public command and real status writer with an isolated fake engine.
 unset SQUAD_DEVKIT_MANAGER_WRAPPER_PID SQUAD_WORKER_REQUIRE_PLAN TMUX TMUX_PANE HERDR_ENV HERDR_PANE_ID
 export HOME="$tmp/home" TERM_PROGRAM=test-terminal SQUAD_DEVKIT_NOTIFY=0
@@ -192,4 +249,39 @@ grep -qx "plan_task_sha256=$hash" "$file"
 for id in integration integration-two integration-three; do
   grep -qx 'state=completed' .squad/workers/$id-*.status
 done
+# Public launcher TERM must forward to scheduler, stop child engine, and release plan lock.
+cat >"$tmp/bin/claude" <<'ENGINE'
+#!/usr/bin/env bash
+echo "$$" >>"$TMP_PUB_PIDS"
+sleep 30
+ENGINE
+chmod +x "$tmp/bin/claude"
+cat >slow-plan.md <<'PLAN'
+# Public TERM test
+## Triage
+- Risk: low
+- Complexity: low
+- squad-route: {"configured":false}
+## Goal
+Test TERM forwarding.
+## Tasks
+- slow-pub (claude strong, dev): slow task. Files: tracked.txt. Depends on: none. Verify: `true`
+## Acceptance
+- Done.
+PLAN
+export TMP_PUB_PIDS="$tmp/integration/pub.pids"
+rm -f "$TMP_PUB_PIDS"
+"$worker" --run-plan slow-plan.md --manager manager --jobs 1 >pub.out 2>&1 &
+pub_pid=$!
+for ((n=0;n<100;n++)); do [[ -f "$TMP_PUB_PIDS" ]] && break; sleep 0.05; done
+[[ -f "$TMP_PUB_PIDS" ]]
+kill -TERM "$pub_pid" 2>/dev/null || true
+pub_rc=0
+wait "$pub_pid" || pub_rc=$?
+(( pub_rc != 0 ))
+pub_child="$(head -n 1 "$TMP_PUB_PIDS")"
+[[ -n "$pub_child" ]]
+if kill -0 "$pub_child" 2>/dev/null; then echo "public child engine still alive after TERM"; exit 1; fi
+pub_lock=".squad/run-plan/$(printf '%s' "$PWD/slow-plan.md" | shasum -a 256 | awk '{print $1}').lock"
+[[ ! -d "$pub_lock" ]]
 echo 'PASS: DAG runner'
