@@ -14,6 +14,7 @@ done
 script_dir="$(cd "$(dirname "$source_file")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 source "$script_dir/lib/squad-jq.sh"
+source "$script_dir/lib/squad-platform.sh"
 
 require_command() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -595,6 +596,34 @@ run_children_batch() {
   done
 
   local idx pid rc newest_rep sfile st
+  local hb_interval="${SQUAD_SM_HEARTBEAT_INTERVAL:-2}" last_sig="" sig="" any_alive=0 lfile lf_mtime lf_size d='[0-9]'
+  if [[ ! "$hb_interval" =~ ^[0-9]+([.][0-9]+)?$ ]] || ! awk -v v="$hb_interval" 'BEGIN { exit !(v + 0 > 0) }'; then
+    hb_interval=2
+  fi
+  while :; do
+    any_alive=0
+    sig=""
+    for ((idx = 0; idx < ${#batch_ids[@]}; idx++)); do
+      pid="${pids[idx]}"
+      kill -0 "$pid" 2>/dev/null || continue
+      any_alive=1
+      cid="${batch_ids[idx]}"
+      for lfile in \
+        "$(ls -t "$SQUAD_SM_WORKSPACE/.squad/workers/$cid"-$d$d$d$d$d$d$d$d-$d$d$d$d$d$d.log "$SQUAD_SM_WORKSPACE/.squad/workers/$cid.log" 2>/dev/null | head -n 1 || true)" \
+        "$(ls -t "$SQUAD_SM_WORKSPACE/.squad/workers/$cid"-$d$d$d$d$d$d$d$d-$d$d$d$d$d$d.live "$SQUAD_SM_WORKSPACE/.squad/workers/$cid.live" 2>/dev/null | head -n 1 || true)"; do
+        [[ -n "$lfile" && -f "$lfile" ]] || continue
+        lf_mtime="$(squad_file_mtime "$lfile" || echo 0)"
+        lf_size="$(wc -c <"$lfile" 2>/dev/null | tr -d ' ')"
+        sig+="$cid:${lf_mtime}:${lf_size};"
+      done
+    done
+    (( any_alive )) || break
+    if [[ -n "$sig" && "$sig" != "$last_sig" ]]; then
+      last_sig="$sig"
+      touch "$SQUAD_SM_LOG" 2>/dev/null || true
+    fi
+    sleep "$hb_interval"
+  done
   for ((idx = 0; idx < ${#batch_ids[@]}; idx++)); do
     cid="${batch_ids[idx]}"
     pid="${pids[idx]}"

@@ -104,6 +104,15 @@ fi
 
 workers_dir="$workspace/.squad/workers"
 mkdir -p "$workers_dir"
+if [[ "${FAKE_WORKER_HEARTBEAT_TEST:-0}" == 1 ]]; then
+  (stat -f %m "$SQUAD_SM_LOG" 2>/dev/null || stat -c %Y "$SQUAD_SM_LOG") >"$state_dir/hb_before"
+  log_file="$workers_dir/${cid}-20261114-00000${n}.log"
+  printf 'step1\n' >"$log_file"
+  sleep 1.2
+  printf 'step2\n' >>"$log_file"
+  sleep 1.2
+  (stat -f %m "$SQUAD_SM_LOG" 2>/dev/null || stat -c %Y "$SQUAD_SM_LOG") >"$state_dir/hb_after"
+fi
 rep_file="$workers_dir/${cid}-20261114-00000${n}.md"
 status_file="$workers_dir/${cid}-20261114-00000${n}.status"
 
@@ -337,5 +346,21 @@ setup_case bad_engine_rejected
 export SQUAD_SM_ENGINE="bogus"
 if "$driver" >/dev/null 2>"$case_dir/stderr.txt"; then fail "expected bogus sub-manager engine to be rejected"; fi
 grep -q 'unsupported SQUAD_SM_ENGINE: bogus' "$case_dir/stderr.txt" || grep -q 'unsupported SQUAD_SM_ENGINE: bogus' "$SQUAD_SM_REPORT" 2>/dev/null || fail "missing unsupported engine message"
+
+# 12. Heartbeat touches $SQUAD_SM_LOG while active child writes to its log.
+setup_case heartbeat_touch
+export SQUAD_SM_HEARTBEAT_INTERVAL=0.2
+export FAKE_WORKER_HEARTBEAT_TEST=1
+export FAKE_PLAN_RESPONSE='{"children":[
+  {"id":"hb1","role":"dev","engine":"opencode","owns":["src/api/1.ts"],"brief":"heartbeat"}
+],"notes":"hb"}'
+export FAKE_REVIEW_RESPONSE='{"verdict":"pass","fixes":[],"summary":"ok"}'
+# Record $SQUAD_SM_LOG mtime right before review? Even simpler: fake_worker sleeps >2s while writing to .log,
+# and we verify sm_log was touched at least once after the plan turn's write (i.e. driver succeeds and mtime advances).
+"$driver" >/dev/null || fail "driver failed during heartbeat test"
+hb_before="$(cat "$FAKE_STATE_DIR/hb_before")"
+hb_after="$(cat "$FAKE_STATE_DIR/hb_after")"
+(( hb_after > hb_before )) || fail "expected SQUAD_SM_LOG mtime to advance during child batch ($hb_before -> $hb_after)"
+unset FAKE_WORKER_HEARTBEAT_TEST SQUAD_SM_HEARTBEAT_INTERVAL
 
 echo "PASS: squad-submanager smoke tests"

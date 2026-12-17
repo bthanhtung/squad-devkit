@@ -983,8 +983,6 @@ fn cmd_receive(agent: &str, wait: bool, timeout_secs: u64, json: bool) -> Result
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
         let mut last_heartbeat = std::time::Instant::now();
         loop {
-            let store = open_store(&workspace)?;
-
             // Re-check for displacement on each poll (~500ms)
             check_session_token(&workspace, &store, agent, session_token.as_deref())?;
 
