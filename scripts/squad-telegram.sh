@@ -426,6 +426,8 @@ run_limited_output() {
 
 cmd_list() {
   local n=0 entry label kind workspace key source agent status title workers text="" listing=""
+  local seen_ws=$'\n' display line uline ids block running in_unmerged widx
+  local -a ws_paths ws_outputs
   load_managers
   if ((${#managers[@]} == 0)); then
     reply "No managers running. Start squad-devkit inside herdr or tmux."
@@ -453,14 +455,50 @@ cmd_list() {
       continue
     fi
     [[ "$kind" != none ]] || kind="not reachable"
-    workers="$(run_limited 5 bash -c 'cd "$1" && "$2" --list' _ "$workspace" "$script_dir/squad-worker.sh" |
-      head -n 5 | tr -d '\000-\010\013-\037\177' | cut -c 1-200 || true)"
     text="$text$n. $label [$kind]"$'\n'
-    if [[ -n "$workers" ]]; then
-      text="$text$(printf '%s\n' "$workers" | sed 's/^/    /')"$'\n'
+    if [[ -n "$workspace" && "$seen_ws" != *$'\n'"$workspace"$'\n'* ]]; then
+      seen_ws="$seen_ws$workspace"$'\n'
+      workers="$(run_limited 5 bash -c 'cd "$1" && "$2" --list' _ "$workspace" "$script_dir/squad-worker.sh" |
+        tr -d '\000-\010\013-\037\177' | cut -c 1-200 || true)"
+      ws_paths+=("$workspace")
+      ws_outputs+=("$workers")
     fi
   done
   printf '%s' "$listing" >"$state_dir/lastlist"
+  for ((widx = 0; widx < ${#ws_paths[@]}; widx++)); do
+    workers="${ws_outputs[$widx]}"
+    [[ -n "$workers" && "$workers" != "No running workers." ]] || continue
+    workspace="${ws_paths[$widx]}"
+    display="$workspace"
+    if [[ -n "${HOME:-}" ]]; then
+      if [[ "$display" == "$HOME" ]]; then
+        display="~"
+      elif [[ "$display" == "$HOME/"* ]]; then
+        display="~/${display#"$HOME/"}"
+      fi
+    fi
+    block="" running=0 in_unmerged=0 ids=""
+    while IFS= read -r line; do
+      if [[ "$line" == "Unmerged worktrees"* ]]; then
+        in_unmerged=1
+        continue
+      fi
+      if ((in_unmerged)); then
+        uline="${line#"${line%%[![:space:]]*}"}"
+        [[ -n "$uline" ]] || continue
+        uline="${uline%% *}"
+        ids="${ids:+$ids, }$uline"
+      elif ((running < 5)); then
+        block="$block    $line"$'\n'
+        running=$((running + 1))
+      fi
+    done <<<"$workers"
+    if [[ -n "$ids" ]]; then
+      block="$block    Unmerged worktrees: $ids"$'\n'
+    fi
+    [[ -n "$block" ]] || continue
+    text="$text"$'\n'"🗂 $display"$'\n'"$block"
+  done
   reply "$text"
   log "list managers=$n"
 }

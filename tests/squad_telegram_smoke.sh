@@ -198,6 +198,51 @@ n_c="$(num_of projC/manager-1)"
 [[ -n "$n_a" && -n "$n_b" && -n "$n_c" ]] || fail
 [[ ! -e "$HOME/.config" ]] || true
 
+# 2b. /list: one worker/worktree block per workspace, once even with two managers.
+ws_dup="$temp_directory/ws/wsdup"
+ws_none="$temp_directory/ws/wsnone"
+mkdir -p "$ws_dup" "$ws_none"
+sleep 300 & pid_e=$!
+sleep 300 & pid_f=$!
+sleep 300 & pid_g=$!
+keep_pids+=("$pid_e" "$pid_f" "$pid_g")
+tg_registry_write dup/manager-1 manager-1 "$ws_dup" "$pid_e" claude
+tg_registry_write dup/manager-2 manager-2 "$ws_dup" "$pid_f" claude
+tg_registry_write none/manager-1 manager-1 "$ws_none" "$pid_g" claude
+cat >"$devkit/scripts/squad-worker.sh" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == --list ]] || exit 2
+echo "list $PWD" >>"$FAKE_DIR/list_calls.log"
+case "$(basename "$PWD")" in
+  wsdup)
+    echo "worker-dup running"
+    echo "Unmerged worktrees (squad-worker --merge <id> or --discard <id>):"
+    echo "  t-deck  /tmp/wt/t-deck"
+    echo "  be-envver  /tmp/wt/be-envver"
+    ;;
+  wsnone) echo "No running workers." ;;
+esac
+EOF
+chmod +x "$devkit/scripts/squad-worker.sh"
+reset_fake
+rm -f "$FAKE_DIR/list_calls.log"
+fixture "$(upd 21 42 private "/list")"
+run_once
+list="$(sent_texts)"
+[[ "$list" == *"dup/manager-1"* && "$list" == *"dup/manager-2"* ]] || { echo "$list" >&2; fail; }
+[[ "$(printf '%s\n' "$list" | grep -c 'worker-dup running')" == 1 ]] || { echo "$list" >&2; fail; }
+[[ "$(printf '%s\n' "$list" | grep -c '    Unmerged worktrees: t-deck, be-envver')" == 1 ]] || { echo "$list" >&2; fail; }
+[[ "$(printf '%s\n' "$list" | grep -c "🗂 $ws_dup")" == 1 ]] || { echo "$list" >&2; fail; }
+[[ "$list" != *"/tmp/wt/"* && "$list" != *"$ws_none"* && "$list" != *"No running workers."* ]] || { echo "$list" >&2; fail; }
+[[ "$(grep -c "list $ws_dup\$" "$FAKE_DIR/list_calls.log")" == 1 ]] || { cat "$FAKE_DIR/list_calls.log" >&2; fail; }
+cat >"$devkit/scripts/squad-worker.sh" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == --list ]] || exit 2
+echo "workers of $(basename "$PWD")"
+for n in 1 2 3 4 5 6 7; do echo "worker-$n running"; done
+EOF
+chmod +x "$devkit/scripts/squad-worker.sh"
+
 # 3. /to by number (herdr) and by label prefix (tmux): exact args; ack; current.
 reset_fake
 fixture "$(upd 30 42 private "/to $n_a hello there")"
