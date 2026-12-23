@@ -424,14 +424,44 @@ run_limited_output() {
   return "$rc"
 }
 
+# One line per herdr pane: pane_id<TAB>tab_label<TAB>title. Fetches pane/tab lists once.
+herdr_pane_labels() {
+  local panes_json tabs_json
+  panes_json="$(run_limited 2 herdr pane list || true)"
+  [[ -n "$panes_json" ]] && printf '%s' "$panes_json" | squad_jq -e '.result.panes' >/dev/null 2>&1 || panes_json='{"result":{"panes":[]}}'
+  tabs_json="$(run_limited 2 herdr tab list || true)"
+  [[ -n "$tabs_json" ]] && printf '%s' "$tabs_json" | squad_jq -e '.result.tabs' >/dev/null 2>&1 || tabs_json='{"result":{"tabs":[]}}'
+  printf '%s' "$panes_json" | squad_jq -r --argjson tabs "$tabs_json" '
+    (reduce ($tabs.result.tabs[]?) as $t ({}; .[$t.tab_id] = ($t.label // ""))) as $tabmap
+    | .result.panes[]?
+    | select((.pane_id | type) == "string" and (.pane_id | length) > 0)
+    | (($tabmap[.tab_id // ""] // "") | gsub("[[:cntrl:]]"; "") | gsub("[[:space:]]+"; " ") | sub("^ +"; "") | sub(" +$"; "")) as $lbl
+    | (if ($lbl | length) > 0 and ($lbl | test("^[0-9]+$") | not) then $lbl else "" end) as $tab
+    | ((.terminal_title_stripped // "") | gsub("[[:cntrl:]]"; "") | gsub("[[:space:]]+"; " ") | sub("^ +"; "") | sub(" +$"; "")) as $raw
+    | (if ($raw | length) > 60 then ($raw[0:59] + "…") else $raw end) as $title
+    | "\(.pane_id)\t\($tab)\t\($title)"
+  ' 2>/dev/null || true
+}
+
 cmd_list() {
   local n=0 entry label kind workspace key source agent status title workers text="" listing=""
-  local seen_ws=$'\n' display line uline ids block running in_unmerged widx
+  local seen_ws=$'\n' display line uline ids block running in_unmerged widx pane_id meta herdr_panes="" need_herdr=0
   local -a ws_paths ws_outputs
   load_managers
   if ((${#managers[@]} == 0)); then
     reply "No managers running. Start squad-devkit inside herdr or tmux."
     return
+  fi
+  if command -v herdr >/dev/null 2>&1; then
+    for entry in "${managers[@]}"; do
+      [[ "$(jf "$entry" '.pane.kind // ""')" == herdr ]] || continue
+      [[ "$(jf "$entry" '.source // ""')" == herdr-auto ]] && continue
+      need_herdr=1
+      break
+    done
+  fi
+  if ((need_herdr)); then
+    herdr_panes="$(herdr_pane_labels)"
   fi
   for entry in "${managers[@]}"; do
     n=$((n + 1))
@@ -455,10 +485,25 @@ cmd_list() {
       continue
     fi
     [[ "$kind" != none ]] || kind="not reachable"
-    text="$text$n. $label [$kind]"$'\n'
+    meta=""
+    if [[ "$kind" == herdr ]]; then
+      pane_id="$(jf "$entry" '.pane.id // ""')"
+      if [[ -n "$pane_id" && -n "$herdr_panes" ]]; then
+        meta="$(printf '%s\n' "$herdr_panes" | awk -F '\t' -v id="$pane_id" '$1 == id {
+          if ($2 != "") out = $2
+          if ($3 != "") out = out (out != "" ? " — " : "") $3
+          print out; exit
+        }')"
+      fi
+    fi
+    if [[ -n "$meta" ]]; then
+      text="$text$n. $label [$kind] · $meta"$'\n'
+    else
+      text="$text$n. $label [$kind]"$'\n'
+    fi
     if [[ -n "$workspace" && "$seen_ws" != *$'\n'"$workspace"$'\n'* ]]; then
       seen_ws="$seen_ws$workspace"$'\n'
-      workers="$(run_limited 5 bash -c 'cd "$1" && "$2" --list' _ "$workspace" "$script_dir/squad-worker.sh" |
+      workers="$(run_limited 15 bash -c 'cd "$1" && "$2" --list' _ "$workspace" "$script_dir/squad-worker.sh" |
         tr -d '\000-\010\013-\037\177' | cut -c 1-200 || true)"
       ws_paths+=("$workspace")
       ws_outputs+=("$workers")

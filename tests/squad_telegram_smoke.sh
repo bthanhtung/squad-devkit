@@ -243,6 +243,63 @@ for n in 1 2 3 4 5 6 7; do echo "worker-$n running"; done
 EOF
 chmod +x "$devkit/scripts/squad-worker.sh"
 
+# 2c. /list: registered herdr managers show pane tab label + title; pane/tab list
+# run once; a slow squad-worker --list (6s) still yields the workspace block.
+ws_herdr="$temp_directory/ws/wsherdr"
+mkdir -p "$ws_herdr"
+sleep 300 & pid_h=$!
+keep_pids+=("$pid_h")
+HERDR_PANE_ID=w1:pTD tg_registry_write herdrpane/manager-1 manager-1 "$ws_herdr" "$pid_h" claude
+cat >"$bin/herdr" <<'EOF'
+#!/usr/bin/env bash
+printf 'herdr' >>"$FAKE_DIR/herdr_list.log"
+printf ' <%s>' "$@" >>"$FAKE_DIR/herdr_list.log"
+echo >>"$FAKE_DIR/herdr_list.log"
+case "$1 $2" in
+  "pane list") cat <<'JSON'
+{"result":{"panes":[{"pane_id":"w1:pTD","tab_id":"w1:t2G","label":"","terminal_title_stripped":"Trạng thái 4 IP phía TNEX"},
+{"pane_id":"p_1","tab_id":"w1:t3H","label":"","terminal_title_stripped":"Pane title"}]}}
+JSON
+    ;;
+  "tab list") cat <<'JSON'
+{"result":{"tabs":[{"tab_id":"w1:t2G","label":"FLG-4994","number":80},{"tab_id":"w1:t3H","label":"42","number":81}]}}
+JSON
+    ;;
+  *) echo '{"result":{}}' ;;
+esac
+EOF
+chmod +x "$bin/herdr"
+cat >"$devkit/scripts/squad-worker.sh" <<EOF
+#!/usr/bin/env bash
+[[ "\${1:-}" == --list ]] || exit 2
+if [[ "\$PWD" == "$ws_herdr" ]]; then sleep 6; echo "worker-slow running"; else echo "No running workers."; fi
+EOF
+chmod +x "$devkit/scripts/squad-worker.sh"
+reset_fake
+rm -f "$FAKE_DIR/herdr_list.log"
+fixture "$(upd 22 42 private "/list")"
+run_once
+list="$(sent_texts)"
+[[ "$list" == *"herdrpane/manager-1 [herdr] · FLG-4994 — Trạng thái 4 IP phía TNEX"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"projA/manager-1 [herdr] · Pane title"* && "$list" != *"· 42"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"🗂 $ws_herdr"* && "$list" == *"worker-slow running"* ]] || { echo "$list" >&2; fail; }
+[[ "$(grep -cF 'herdr <pane> <list>' "$FAKE_DIR/herdr_list.log")" == 1 ]] || { cat "$FAKE_DIR/herdr_list.log" >&2; fail; }
+[[ "$(grep -cF 'herdr <tab> <list>' "$FAKE_DIR/herdr_list.log")" == 1 ]] || { cat "$FAKE_DIR/herdr_list.log" >&2; fail; }
+cat >"$bin/herdr" <<EOF
+#!/usr/bin/env bash
+printf 'herdr' >>"\$FAKE_DIR/inject.log"
+printf ' <%s>' "\$@" >>"\$FAKE_DIR/inject.log"
+echo >>"\$FAKE_DIR/inject.log"
+EOF
+chmod +x "$bin/herdr"
+cat >"$devkit/scripts/squad-worker.sh" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == --list ]] || exit 2
+echo "workers of $(basename "$PWD")"
+for n in 1 2 3 4 5 6 7; do echo "worker-$n running"; done
+EOF
+chmod +x "$devkit/scripts/squad-worker.sh"
+
 # 3. /to by number (herdr) and by label prefix (tmux): exact args; ack; current.
 reset_fake
 fixture "$(upd 30 42 private "/to $n_a hello there")"
