@@ -196,6 +196,35 @@ jq -nc --arg t "$transcript" '{transcript_path:$t}' | "$hook" stop proj/m1
 jq -nc --arg t "$transcript" '{transcript_path:$t}' | "$hook" stop proj/m1
 [[ "$(jq -r .text "$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)")" == "step 60" ]] || fail
 rm -f "$SQUAD_DEVKIT_TELEGRAM_STATE"/outbox/*.json
+# Stop input with last_assistant_message: queued without reading the transcript.
+hook_out="$(jq -nc '{last_assistant_message:"direct reply",transcript_path:"/nonexistent"}' | "$hook" stop proj/m1)"
+[[ -z "$hook_out" ]] || fail
+[[ "$(outbox_count)" == 1 ]] || fail
+[[ "$(jq -r .text "$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)")" == "direct reply" ]] || fail
+rm -f "$SQUAD_DEVKIT_TELEGRAM_STATE"/outbox/*.json
+# Transcript race: Stop runs while only a thinking entry exists after the
+# prompt; the text entry is appended shortly after and the hook retries.
+{
+  jq -nc '{type:"user",message:{content:"fast turn"}}'
+  jq -nc '{type:"assistant",message:{content:[{type:"thinking",thinking:"hmm"}]}}'
+} >"$transcript"
+( sleep 0.5; jq -nc '{type:"assistant",message:{content:[{type:"text",text:"fast answer"}]}}' >>"$transcript" ) &
+append_pid=$!
+jq -nc --arg t "$transcript" '{transcript_path:$t}' | "$hook" stop proj/m1 || fail
+wait "$append_pid" || true
+[[ "$(outbox_count)" == 1 ]] || fail
+[[ "$(jq -r .text "$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)")" == "fast answer" ]] || fail
+rm -f "$SQUAD_DEVKIT_TELEGRAM_STATE"/outbox/*.json
+# A turn with no text at all queues nothing and gives up within ~4s.
+{
+  jq -nc '{type:"user",message:{content:"silent turn"}}'
+  jq -nc '{type:"assistant",message:{content:[{type:"thinking",thinking:"hmm"}]}}'
+} >"$transcript"
+SECONDS=0
+jq -nc --arg t "$transcript" '{transcript_path:$t}' | "$hook" stop proj/m1 || fail
+elapsed=$SECONDS
+[[ "$(outbox_count)" == 0 ]] || fail
+[[ "$elapsed" -le 4 ]] || fail
 hook_out="$(jq -nc '{message:"Claude needs your permission to use Bash"}' | "$hook" notification proj/m1)"
 [[ -z "$hook_out" ]] || fail
 file="$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)"
