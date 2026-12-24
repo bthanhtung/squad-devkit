@@ -814,7 +814,9 @@ Telegram's servers, so exclude those workspaces:
   `/list`.
 - Phone copies of worker results are sent even when desktop notifications are off
   (`SQUAD_DEVKIT_NOTIFY=0` or `notify=0` in the devkit config); those settings
-  only silence the desktop layer.
+  only silence the desktop layer. Successful worker-done alerts are not pushed to
+  Telegram (failures still are); set `TELEGRAM_NOTIFY_WORKER_DONE=1` in
+  `telegram.env` to bring the success alerts back.
 
 To stop: `squad-devkit telegram stop`. To remove it, stop the daemon and delete
 `~/.config/squad-devkit/telegram.env`; with no config, the hooks and registry do

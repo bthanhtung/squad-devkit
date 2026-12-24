@@ -29,6 +29,8 @@ export HOME="$temp_directory/home"
 mkdir -p "$HOME" "$temp_directory/bin" "$temp_directory/ws"
 export SQUAD_DEVKIT_WORKSPACE="$temp_directory/ws"
 export SQUAD_DEVKIT_CONFIG="$temp_directory/config"
+export SQUAD_DEVKIT_TELEGRAM_CONFIG="$temp_directory/telegram.env"
+export SQUAD_DEVKIT_TELEGRAM_STATE="$temp_directory/telegram-state"
 
 osascript_log="$temp_directory/osascript.log"
 spool_log="$temp_directory/spool.log"
@@ -52,6 +54,7 @@ reset_logs() { : >"$osascript_log"; : >"$spool_log"; }
 expect_notification() { [[ -s "$osascript_log" ]] || fail; }
 expect_silence() { [[ ! -s "$osascript_log" ]] || fail; }
 expect_spool() { [[ -s "$spool_log" ]] || fail; }
+expect_spool_once() { [[ "$(grep -c '' "$spool_log" || true)" -eq 1 ]] || fail; }
 
 # No config: notification shown, phone copy sent.
 reset_logs
@@ -95,5 +98,30 @@ reset_logs
 squad_notify "title" "body"
 expect_notification
 [[ ! -e "$sentinel" ]] || { echo "config file was executed" >&2; fail; }
+
+# Successful worker-done alerts skip Telegram; the desktop notification still runs.
+rm -f "$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+reset_logs
+squad_notify "worker" $'✅ Done (exit 0)\nmore detail'
+expect_notification
+[[ ! -s "$spool_log" ]] || fail
+
+# Failures still go to Telegram.
+reset_logs
+squad_notify "worker" "❌ Failed (exit 1)"
+expect_spool_once
+
+# TELEGRAM_NOTIFY_WORKER_DONE=1 brings successful worker-done alerts back.
+printf 'TELEGRAM_NOTIFY_WORKER_DONE=1\n' >"$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+reset_logs
+squad_notify "worker" "✅ Done (exit 0)"
+expect_notification
+expect_spool_once
+
+# The flag accepts export, quotes, and true/yes/on spellings.
+printf 'export TELEGRAM_NOTIFY_WORKER_DONE="yes"\n' >"$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+reset_logs
+squad_notify "worker" "✅ Done (exit 0)"
+expect_spool_once
 
 echo "squad_notify smoke: ok"

@@ -14,7 +14,27 @@ squad_notify() {
   if [[ -n "${SQUAD_DEVKIT_WORKSPACE:-}" ]]; then
     declare -F tg_spool_put >/dev/null 2>&1 ||
       source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/squad-telegram-spool.sh" 2>/dev/null || true
-    tg_spool_put "${SQUAD_DEVKIT_WORKSPACE##*/}/${SQUAD_MANAGER_ID:-manager}" worker "${1:-}: ${2:-}" 2>/dev/null || true
+    local first_line notify_worker_done tg_file done_value
+    first_line="${2:-}"
+    first_line="${first_line%%$'\n'*}"
+    notify_worker_done=0
+    if [[ "$first_line" == ✅* ]]; then
+      if declare -F tg_config_file >/dev/null 2>&1; then
+        tg_file="$(tg_config_file)"
+      else
+        tg_file="${SQUAD_DEVKIT_TELEGRAM_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/squad-devkit/telegram.env}"
+      fi
+      if [[ -f "$tg_file" ]]; then
+        done_value="$(sed -nE 's/^(export[[:space:]]+)?TELEGRAM_NOTIFY_WORKER_DONE=//p' "$tg_file" 2>/dev/null | tail -n 1 | tr -d "\"'")"
+        done_value="$(printf '%s' "$done_value" | tr '[:upper:]' '[:lower:]')"
+        case "$done_value" in
+          1 | true | yes | on) notify_worker_done=1 ;;
+        esac
+      fi
+    fi
+    if [[ "$first_line" != ✅* || "$notify_worker_done" == 1 ]]; then
+      tg_spool_put "${SQUAD_DEVKIT_WORKSPACE##*/}/${SQUAD_MANAGER_ID:-manager}" worker "${1:-}: ${2:-}" 2>/dev/null || true
+    fi
   fi
   # Off when the env var says so, else when the config file says notify=0.
   # The file is parsed with grep, never sourced.
