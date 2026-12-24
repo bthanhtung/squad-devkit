@@ -231,6 +231,19 @@ file="$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)"
 [[ "$(jq -r .kind "$file")" == waiting ]] || fail
 [[ "$(jq -r .text "$file")" == 'Claude needs your permission to use Bash' ]] || fail
 rm -f "$SQUAD_DEVKIT_TELEGRAM_STATE"/outbox/*.json
+# Idle prompts queue nothing: by notification_type, or by message text alone.
+hook_out="$(jq -nc '{notification_type:"idle_prompt",message:"anything"}' | "$hook" notification proj/m1)"
+[[ -z "$hook_out" && "$(outbox_count)" == 0 ]] || fail
+hook_out="$(jq -nc '{message:"Claude is waiting for your input"}' | "$hook" notification proj/m1)"
+[[ -z "$hook_out" && "$(outbox_count)" == 0 ]] || fail
+# TELEGRAM_NOTIFY_IDLE=1 brings idle prompts back.
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42" "export TELEGRAM_NOTIFY_IDLE=\"1\""
+hook_out="$(jq -nc '{notification_type:"idle_prompt",message:"Claude is waiting for your input"}' | "$hook" notification proj/m1)"
+[[ -z "$hook_out" && "$(outbox_count)" == 1 ]] || fail
+file="$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)"
+[[ "$(jq -r .kind "$file")" == waiting && "$(jq -r .text "$file")" == 'Claude is waiting for your input' ]] || fail
+rm -f "$SQUAD_DEVKIT_TELEGRAM_STATE"/outbox/*.json
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42"
 # Bad input still exits 0 and spools nothing.
 status=0
 hook_out="$(printf 'not json' | "$hook" stop proj/m1)" || status=$?

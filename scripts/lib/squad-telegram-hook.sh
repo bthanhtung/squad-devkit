@@ -21,8 +21,20 @@ tg_hook_transcript_text() {
       end'
 }
 
+# True when the config file opts back into idle "waiting for your input" notices.
+tg_hook_notify_idle() {
+  local file value
+  file="$(tg_config_file)"
+  [[ -f "$file" ]] || return 1
+  value="$(sed -nE 's/^(export[[:space:]]+)?TELEGRAM_NOTIFY_IDLE=//p' "$file" 2>/dev/null | tail -n 1 | tr -d "\"'")"
+  case "$(_tg_lower "$value")" in
+    1 | true | yes | on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 tg_hook_main() {
-  local event="${1:-}" label="${2:-}" input transcript text i
+  local event="${1:-}" label="${2:-}" input transcript text type i
   # shellcheck source=squad-telegram-spool.sh
   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/squad-telegram-spool.sh" || return 0
   tg_enabled || return 0
@@ -51,7 +63,12 @@ tg_hook_main() {
       [[ -n "$text" ]] && tg_spool_put "$label" reply "$text"
       ;;
     notification)
+      type="$(printf '%s' "$input" | squad_jq -r '.notification_type // empty')"
       text="$(printf '%s' "$input" | squad_jq -r '.message // empty')"
+      if [[ "$(_tg_lower "$type")" == idle_prompt ]] \
+        || [[ "$(_tg_lower "$text")" == "claude is waiting for your input"* ]]; then
+        tg_hook_notify_idle || return 0
+      fi
       [[ -n "$text" ]] && tg_spool_put "$label" waiting "$text"
       ;;
   esac
