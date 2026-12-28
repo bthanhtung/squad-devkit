@@ -33,7 +33,7 @@ export type Kind = 'file' | 'shell' | 'other'
 export type Verdict = 'allow' | 'ask' | 'deny'
 export type Perms = Record<Kind, Record<Verdict, number>>
 export type Layout = 'auto' | 'compact' | 'wide' | 'mini'
-export type Theme = 'auto' | 'christmas' | 'off'
+export type Theme = 'auto' | 'christmas' | 'tet' | 'off'
 
 declare module 'claude-code' {
   interface PluginState {

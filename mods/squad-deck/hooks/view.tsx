@@ -1,7 +1,7 @@
 // The deck's drawing: calm, one accent, dim secondary text. Every function
 // takes the surface's element table (`$.ui.resolve(e)`) and plain data.
-import { bar, christmasSky, elapsed, needsYou, percent, progressText, snowGrid, summary, timeFraction, timeLimit, tokenFraction, tokens } from './deck'
-import type { Kind, Perms, PlanProgress, Run, Shape } from './deck'
+import { bar, christmasSky, elapsed, needsYou, percent, progressText, snowGrid, summary, tetGrid, tetSky, timeFraction, timeLimit, tokenFraction, tokens } from './deck'
+import type { Kind, Perms, PlanProgress, Run, Season, Shape } from './deck'
 
 type Ui = { Box: any; Text: any }
 
@@ -205,53 +205,85 @@ function renderSnowSegments({ Text }: Ui, text: string) {
   )
 }
 
-function FestiveBanner(ui: Ui, frame: number, columns: number, shape: Shape, marginBottom?: number, row = 0, height = 6) {
+function renderTetSegments({ Text }: Ui, text: string) {
+  // Tết palette: pink blossoms, yellow daisies, golden stars, gold fireworks, red embers.
+  const runs: { kind: 'blossom' | 'daisy' | 'star' | 'firework' | 'ember'; text: string }[] = []
+  for (const ch of text) {
+    const kind =
+      ch === '🌸' ? 'blossom' : ch === '🌼' ? 'daisy' : ch === '✦' ? 'star' : ch === '🎆' || ch === '🎇' ? 'firework' : 'ember'
+    const prev = runs[runs.length - 1]
+    if (prev !== undefined && prev.kind === kind) prev.text += ch
+    else runs.push({ kind, text: ch })
+  }
+
+  return runs.map((seg, i) =>
+    seg.kind === 'blossom' ? (
+      <Text key={i} color="pink">{seg.text}</Text>
+    ) : seg.kind === 'daisy' ? (
+      <Text key={i} color="yellow">{seg.text}</Text>
+    ) : seg.kind === 'star' ? (
+      <Text key={i} color="warning">{seg.text}</Text>
+    ) : seg.kind === 'firework' ? (
+      <Text key={i} bold color="warning">{seg.text}</Text>
+    ) : (
+      <Text key={i} color="error" dimColor>{seg.text}</Text>
+    ),
+  )
+}
+
+function FestiveBanner(ui: Ui, frame: number, columns: number, shape: Shape, marginBottom?: number, row = 0, height = 6, season: Season = 'christmas') {
   const { Box, Text } = ui
+  const isTet = season === 'tet'
   const step = Math.floor(Math.max(0, frame))
   const light = LIGHTS[step % LIGHTS.length]
   const toneA = LIGHT_TONES[step % LIGHT_TONES.length]
   const toneB = LIGHT_TONES[(step + 2) % LIGHT_TONES.length]
   const usable = Math.max(20, Math.min(220, Math.floor(columns || 60)))
-  // Exact terminal display width per side: 🎄(2) + light(1) + ▲(1) + space(1) = 5, or 🎄(2) + space(1) = 3.
+  // Exact terminal display width per side: 🎄/🧧(2) + light(1) + ▲(1) + space(1) = 5, or icon(2) + space(1) = 3.
   const fullSide = shape !== 'mini' && usable >= 32
   const sideW = fullSide ? 5 : 3
-  const { before, sleigh, after } = christmasSky(usable - sideW * 2, step, row, height)
+  const { before, sleigh, after } = isTet
+    ? tetSky(usable - sideW * 2, step, row, height)
+    : christmasSky(usable - sideW * 2, step, row, height)
+  const segments = isTet ? renderTetSegments : renderSnowSegments
+  const iconColor = isTet ? 'error' : 'success'
+  const icon = isTet ? '🧧' : '🎄'
 
   return (
     <Box marginBottom={marginBottom ?? (shape === 'mini' ? 0 : 1)}>
       <Text wrap="truncate-end">
-        <Text color="success">🎄</Text>
+        <Text color={iconColor}>{icon}</Text>
         {fullSide && <Text color={toneA}>{light}</Text>}
-        {fullSide && <Text color="success">▲</Text>}
+        {fullSide && <Text color={iconColor}>▲</Text>}
         <Text>{' '}</Text>
-        {renderSnowSegments(ui, before)}
+        {segments(ui, before)}
         <Text>{sleigh}</Text>
-        {renderSnowSegments(ui, after)}
+        {segments(ui, after)}
         <Text>{' '}</Text>
-        {fullSide && <Text color="success">▲</Text>}
+        {fullSide && <Text color={iconColor}>▲</Text>}
         {fullSide && <Text color={toneB}>{light}</Text>}
-        <Text color="success">🎄</Text>
+        <Text color={iconColor}>{icon}</Text>
       </Text>
     </Box>
   )
 }
 
-function SnowRowText(ui: Ui, line: string, key?: string) {
+function SnowRowText(ui: Ui, line: string, key?: string, render = renderSnowSegments) {
   const { Text } = ui
 
   return (
     <Text key={key} wrap="truncate-end">
-      {renderSnowSegments(ui, line)}
+      {render(ui, line)}
     </Text>
   )
 }
 
-export function FestiveIdleBand(ui: Ui, frame: number, columns: number) {
-  // Single clean animated skyline row above the prompt (sleigh gliding + twinkling trees,
-  // no awkward hanging snow rows in AbovePrompt). Full vertical snowfall lives in /deck & worker panes.
+export function FestiveIdleBand(ui: Ui, frame: number, columns: number, season: Season = 'christmas') {
+  // Single clean animated skyline row above the prompt (sleigh/lion gliding + twinkling icons,
+  // no awkward hanging rows in AbovePrompt). Full vertical weather lives in /deck & worker panes.
   const w = Math.max(28, Math.min(220, Math.floor((columns || 80) - 8)))
 
-  return FestiveBanner(ui, frame, w, 'compact', 0, 0, 4)
+  return FestiveBanner(ui, frame, w, 'compact', 0, 0, 4, season)
 }
 
 export function Deck(
@@ -264,12 +296,12 @@ export function Deck(
     commands: string[]
     plans: PlanProgress[]
     shape: Shape
-    christmas?: boolean
+    season?: Season
     columns?: number
   },
 ) {
   const { Box, Text } = ui
-  const { runs, now, frame = 0, perms, commands, plans, shape, christmas = false, columns = 40 } = data
+  const { runs, now, frame = 0, perms, commands, plans, shape, season = null, columns = 40 } = data
   const attention = needsYou(runs)
   const rows =
     shape === 'mini'
@@ -288,7 +320,7 @@ export function Deck(
 
   return (
     <Box flexDirection="column">
-      {christmas && FestiveBanner(ui, frame, columns, shape, undefined, 0, 4)}
+      {season !== null && FestiveBanner(ui, frame, columns, shape, undefined, 0, 4, season)}
       {runs.length === 0 ? (
         <Text dimColor>No squad workers in this session yet.</Text>
       ) : (
@@ -321,30 +353,36 @@ export function Deck(
           ))}
         </Box>
       )}
-      {christmas && shape !== 'mini' && (
+      {season !== null && shape !== 'mini' && (
         <Box flexDirection="column" marginTop={1}>
-          {snowGrid(Math.max(16, Math.min(220, Math.floor(columns || 40))), 4, frame)
+          {(season === 'tet'
+            ? tetGrid(Math.max(16, Math.min(220, Math.floor(columns || 40))), 4, frame)
+            : snowGrid(Math.max(16, Math.min(220, Math.floor(columns || 40))), 4, frame)
+          )
             .slice(1)
-            .map((line, i) => SnowRowText(ui, line, `deck-snow-${i}`))}
+            .map((line, i) =>
+              SnowRowText(ui, line, `deck-${season}-${i}`, season === 'tet' ? renderTetSegments : renderSnowSegments),
+            )}
         </Box>
       )}
     </Box>
   )
 }
 
-export function Band({ Box, Text }: Ui, runs: Run[], plan?: PlanProgress, christmas = false, frame = 0, columns = 72) {
+export function Band({ Box, Text }: Ui, runs: Run[], plan?: PlanProgress, season: Season = null, frame = 0, columns = 72) {
   const newest = runs.find(run => run.state === 'running' && run.activity !== '')
   const finished = runs.filter(isFinished).length
-  const sparkle = Math.floor(Math.max(0, frame)) % 2 === 0 ? '❄' : '✦'
+  const isTet = season === 'tet'
+  const sparkle = Math.floor(Math.max(0, frame)) % 2 === 0 ? (isTet ? '🌸' : '❄') : '✦'
   const w = Math.max(28, Math.min(220, Math.floor((columns || 80) - 8)))
 
   return (
     <Box flexDirection="column">
-      {christmas && FestiveBanner({ Box, Text }, frame, w, 'compact', 0, 0, 4)}
+      {season !== null && FestiveBanner({ Box, Text }, frame, w, 'compact', 0, 0, 4, season)}
       <Box>
-        {christmas && (
+        {season !== null && (
           <Text>
-            <Text color="success">🎄</Text>
+            <Text color={isTet ? 'error' : 'success'}>{isTet ? '🧧' : '🎄'}</Text>
             <Text dimColor>{sparkle} </Text>
           </Text>
         )}
@@ -352,7 +390,7 @@ export function Band({ Box, Text }: Ui, runs: Run[], plan?: PlanProgress, christ
         {Bar({ Box, Text }, (plan?.done ?? finished) / Math.max(1, plan?.total ?? runs.length), 8, ACCENT)}
         <Text dimColor>{` ${plan === undefined ? `${finished}/${runs.length}` : progressText(plan.done, plan.total, '')} · `}</Text>
         {Totals({ Box, Text }, runs)}
-        {christmas && <Text dimColor>{' 🦌🎅'}</Text>}
+        {season !== null && <Text dimColor>{isTet ? ' 🦁🧨' : ' 🦌🎅'}</Text>}
       </Box>
       {newest !== undefined && (
         <Text wrap="truncate-end" dimColor>

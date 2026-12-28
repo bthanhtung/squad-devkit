@@ -562,3 +562,41 @@ test('christmas theme applies immediately on an idle manager with falling snow a
   expect((await deckRun($, 'theme off')).text).toBe('Squad deck theme: off.')
   expect(calls.status.at(-1)).toBeUndefined()
 })
+
+test('/deck theme tet toggles the Tết banner, palette and status line', async ($, on) => {
+  const calls = await boot($, on)
+  expect(calls.status.at(-1)).toBe('squad 1▶ 1✓ 1✗')
+  expect((await deckRun($, 'theme tet')).text).toBe('Squad deck theme: tet.')
+  expect(calls.status.at(-1)).toBe('🧧 squad 1▶ 1✓ 1✗')
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 60 } })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('🧧')
+  expect(drawn).toContain('🦁')
+  expect(drawn).toContain('💰')
+  await ui.unmount()
+  expect((await deckRun($, 'theme off')).text).toBe('Squad deck theme: off.')
+  expect(calls.status.at(-1)).toBe('squad 1▶ 1✓ 1✗')
+})
+
+test('tet theme applies on an idle manager with blossoms and live animation', async ($, on) => {
+  const calls = await boot($, on, {}, false, { ...SQUAD_ENV, SQUAD_THEME: 'tet' })
+  expect(calls.status.at(-1)).toBe('🧧 squad ready 🌸')
+  const ui = await $.ui.mount({
+    plugin: 'squad-deck',
+    component: 'AbovePrompt',
+    surface: 'terminal',
+    viewport: { columns: 70, rows: 24 },
+    props: { hasSurvey: false },
+  })
+  const frame0 = JSON.stringify(await ui.drawn())
+  expect(frame0).toContain('🧧')
+  expect(frame0).toContain('🦁')
+  expect(frame0).toContain('💰')
+  expect(frame0).toContain('🌸')
+  await calls.clock.advance(500)
+  const frame1 = JSON.stringify(await ui.drawn())
+  expect(frame1).not.toBe(frame0)
+  await ui.unmount()
+  expect((await deckRun($, 'theme off')).text).toBe('Squad deck theme: off.')
+  expect(calls.status.at(-1)).toBeUndefined()
+})

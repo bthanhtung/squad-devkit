@@ -14,13 +14,13 @@ import {
   addVerdict,
   clean,
   emptyPerms,
-  isChristmas,
   isPlanPath,
   parsePlanTasks,
   parseStatus,
   planCounts,
   pickRuns,
   pickShape,
+  seasonOf,
   statusText,
 } from './deck'
 import type { PlanProgress, Run } from './deck'
@@ -34,7 +34,7 @@ const IDLE_EVERY = 5 // while nothing is open and no worker is known: every 10 s
 const MAX_TAILS = 8
 const MAX_PLANS = 2
 const LAYOUTS = ['auto', 'compact', 'wide', 'mini']
-const THEMES = ['auto', 'christmas', 'off']
+const THEMES = ['auto', 'christmas', 'tet', 'off']
 // The dock's width: /deck width takes WIDTH_MIN..WIDTH_MAX; unset, a share of the terminal, clamped.
 const WIDTH_MIN = 24
 const WIDTH_MAX = 120
@@ -298,14 +298,21 @@ async function refresh($: any, isForced = false): Promise<void> {
     if (JSON.stringify(progress) !== JSON.stringify(await read($, plans))) {
       await update($, plans, () => progress)
     }
-    const christmas = isChristmas(clock, await read($, theme), await readEnvTheme($))
-    syncAnimTimer($, christmas)
-    if (running.length > 0 || christmas || JSON.stringify(list) !== JSON.stringify(before)) {
+    const season = seasonOf(clock, await read($, theme), await readEnvTheme($))
+    // A render starts the animation ticker; only turning the theme off stops it here.
+    if (season === null) await syncAnimTimer($, false)
+    if (running.length > 0 || season !== null || JSON.stringify(list) !== JSON.stringify(before)) {
       await update($, runs, () => list)
       await update($, now, () => Math.floor(clock / 1000))
     }
     if ((await read($, isActive)) !== active) await update($, isActive, () => active)
-    const text = active ? statusText(list, christmas) : (christmas ? '🎄 squad ready ❄' : undefined)
+    const text = active
+      ? statusText(list, season)
+      : season === null
+        ? undefined
+        : season === 'tet'
+          ? '🧧 squad ready 🌸'
+          : '🎄 squad ready ❄'
     if (text !== shownStatus) {
       shownStatus = text
       $.ui.status(text)
@@ -352,8 +359,8 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'deck',
-      description: 'Dock the squad worker dashboard: /deck [open|close|layout auto|compact|wide|mini|theme auto|christmas|off|width <24-120>]',
-      argumentHint: '[open|close|layout auto|compact|wide|mini|theme auto|christmas|off|width <24-120>]',
+      description: 'Dock the squad worker dashboard: /deck [open|close|layout auto|compact|wide|mini|theme auto|christmas|tet|off|width <24-120>]',
+      argumentHint: '[open|close|layout auto|compact|wide|mini|theme auto|christmas|tet|off|width <24-120>]',
     })
     if (await isSquadSession($)) {
       await startedAt($)
@@ -410,7 +417,7 @@ export const register: Register = on => {
       return { text: opened?.isPlaced === true ? 'Squad deck opened.' : 'Squad deck could not be placed here.' }
     }
 
-    return { text: 'Usage: /deck [open|close|layout auto|compact|wide|mini|theme auto|christmas|off|width <24-120>]' }
+    return { text: 'Usage: /deck [open|close|layout auto|compact|wide|mini|theme auto|christmas|tet|off|width <24-120>]' }
   })
 
   // The person closed the pane (its mark or Esc): unpin it, and keep it shut until a new run starts.
@@ -452,8 +459,8 @@ export const register: Register = on => {
     const choice = await read($, layout)
     const nowSec = await read($, now)
     const animFrame = await read($, frame)
-    const christmas = isChristmas(nowSec * 1000, await read($, theme), await readEnvTheme($))
-    if (christmas && (await isSquadSession($))) {
+    const season = seasonOf(nowSec * 1000, await read($, theme), await readEnvTheme($))
+    if (season !== null && (await isSquadSession($))) {
       ensureTimer($)
       syncAnimTimer($, true)
     }
@@ -466,7 +473,7 @@ export const register: Register = on => {
       commands: await read($, commands),
       plans: await read($, plans),
       shape: pickShape(choice, columns, rows, list.length),
-      christmas,
+      season,
       columns,
     })
   })
@@ -480,17 +487,17 @@ export const register: Register = on => {
     const nowSec = await read($, now)
     const animFrame = await read($, frame)
     const cols = e.viewport?.columns ?? terminalColumns
-    const christmas = isChristmas(nowSec * 1000, await read($, theme), await readEnvTheme($))
+    const season = seasonOf(nowSec * 1000, await read($, theme), await readEnvTheme($))
     const inSquad = await isSquadSession($)
-    if (christmas && inSquad) {
+    if (season !== null && inSquad) {
       ensureTimer($)
       syncAnimTimer($, true)
     }
     if (list.length > 0 && (await read($, isActive))) {
-      return Band($.ui.resolve(e), list, (await read($, plans))[0], christmas, animFrame, cols)
+      return Band($.ui.resolve(e), list, (await read($, plans))[0], season, animFrame, cols)
     }
-    if (christmas && inSquad) {
-      return FestiveIdleBand($.ui.resolve(e), animFrame, cols)
+    if (season !== null && inSquad) {
+      return FestiveIdleBand($.ui.resolve(e), animFrame, cols, season)
     }
     return next(e)
   })
