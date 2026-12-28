@@ -37,7 +37,7 @@ squad_brief_lint() {
   brief="${2:-}"
   squad_brief_lint_skips "$brief" && return 0
   case "$role" in
-    reviewer|researcher|docs)
+    reviewer|qa-po|researcher|docs)
       squad_brief_lint_has "$brief" acceptance report || printf 'Acceptance\n'
       ;;
     *)

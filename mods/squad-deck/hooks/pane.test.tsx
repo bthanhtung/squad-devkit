@@ -35,7 +35,7 @@ type Calls = {
   rev: number // bumped when a status file changes, so its mtime moves
 }
 type Env = Record<string, string>
-const SQUAD_ENV: Env = { SQUAD_DEVKIT_SESSION_START: '1000', SQUAD_DEVKIT_WORKSPACE: '/w' }
+const SQUAD_ENV: Env = { SQUAD_DEVKIT_SESSION_START: '1000', SQUAD_DEVKIT_WORKSPACE: '/w', SQUAD_THEME: 'off' }
 
 function engine(on: any, calls: Calls, files: Record<string, string> = FILES, env: Env = SQUAD_ENV, hasWorkersDir = false) {
   const clock = mock.clock(on, { now: 1_200_000 })

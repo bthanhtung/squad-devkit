@@ -22,7 +22,7 @@ A worker joins the squad, receives a structured task from the manager, runs once
 without interaction, completes the task with its report, and leaves. The manager
 starts workers as background commands, so it can keep talking with you and is
 notified when each one finishes. The manager also chooses each worker's role
-(`dev`, `tester`, `reviewer`, the optional `ui-ux` and `security`, or any other name) and its engine or profile.
+(`dev`, `tester`, `reviewer`, `qa-po`, the optional `ui-ux` and `security`, or any other name) and its engine or profile.
 
 ## Why this saves tokens
 
@@ -108,7 +108,9 @@ The manager coordinates and does not write code. Its role
    defects. After two failed rounds, move up the trust order, split the task,
    or ask you.
 9. Stop workers that are no longer needed, run the full acceptance checks,
-   add a reviewer for high-risk changes, and report to you with evidence.
+   add a reviewer for high-risk changes, add a `qa-po` worker to review a dev
+   diff as QA-QC and BA-PO before merging moderate- and high-risk work, and
+   report to you with evidence.
 
 The launcher runs the manager through `scripts/lib/squad-devkit-manager.sh`.
 This wrapper:
@@ -244,7 +246,7 @@ names list every match. A directory that is not a git repository is accepted, an
 `squad init` creates `.squad/` there.
 
 Each launch runs `squad init` and installs the role prompts `manager-devkit`,
-`dev`, `tester`, `reviewer`, `researcher`, `scout`, and the optional `ui-ux` and `security` roles into `.squad/roles/`. Role files that still
+`dev`, `tester`, `reviewer`, `qa-po`, `researcher`, `scout`, and the optional `ui-ux` and `security` roles into `.squad/roles/`. Role files that still
 start with the `<!-- squad-devkit template` line are refreshed from
 `templates/devkit/`. Delete that line to keep your own edits; the launcher then
 only prints a note when the template changes.
@@ -402,7 +404,7 @@ brief with a `## Verification` section produced no verification evidence.
 the reason.
 
 **Brief lint.** `squad-worker` warns when a brief lacks `Files you own`,
-`Acceptance` or `Verification` (read-only roles — reviewer, researcher, docs —
+`Acceptance` or `Verification` (read-only roles — reviewer, `qa-po`, researcher, docs —
 only need `Acceptance`; fix and continue rounds are skipped).
 `SQUAD_WORKER_BRIEF_LINT` is `warn` (default), `strict` (exit 2 before the run
 starts) or `off`.
@@ -461,7 +463,7 @@ edit them.)
   with a three-way merge through a temporary index, leaves them uncommitted,
   and removes the worktree and branch. Conflicts keep standard markers in the
   listed files and keep the worktree until `--discard`.
-- **Choose**: reviewers, scouts, researchers and security workers read the project directly;
+- **Choose**: reviewers, `qa-po`, scouts, researchers and security workers read the project directly;
   `--worktree` forces isolation, `--no-worktree` edits in place, and
   `SQUAD_WORKER_WORKTREE=0` turns isolation off.
 

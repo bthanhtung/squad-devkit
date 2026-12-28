@@ -69,10 +69,12 @@ Verification: run it')" ]] || fail
 
 # Read-only roles do not own files and report instead of verifying.
 [[ -z "$(squad_brief_lint reviewer 'Acceptance: findings reviewed')" ]] || fail
+[[ -z "$(squad_brief_lint qa-po 'Acceptance: findings reviewed')" ]] || fail
 [[ -z "$(squad_brief_lint researcher '# Report
 What I found.')" ]] || fail
 [[ -z "$(squad_brief_lint docs 'Acceptance: docs updated')" ]] || fail
 [[ "$(squad_brief_lint reviewer 'Just look at it.')" == 'Acceptance' ]] || fail
+[[ "$(squad_brief_lint qa-po 'Just look at it.')" == 'Acceptance' ]] || fail
 [[ "$(squad_brief_lint researcher 'Just look at it.')" == 'Acceptance' ]] || fail
 [[ "$(squad_brief_lint docs 'Just look at it.')" == 'Acceptance' ]] || fail
 
