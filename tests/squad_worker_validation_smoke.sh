@@ -117,8 +117,8 @@ expect_exit 2 "mutually exclusive" env SQUAD_WORKER_SANDBOX=1 "$worker" w1 --eng
 expect_exit 1 "$no_workspace" env SQUAD_WORKER_SANDBOX=0 "$worker" w1 --engine codex --brief hi --sandbox
 expect_exit 1 "$no_workspace" "$worker" w1 --engine codex --brief hi --no-sandbox
 
-# Roles added with the ui-ux and security templates are accepted.
-for role in ui-ux security; do
+# Roles added with the optional templates are accepted.
+for role in ui-ux security writer; do
   expect_exit 1 "$no_workspace" "$worker" w1 --engine codex --brief hi --role "$role"
 done
 

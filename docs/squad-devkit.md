@@ -22,7 +22,7 @@ A worker joins the squad, receives a structured task from the manager, runs once
 without interaction, completes the task with its report, and leaves. The manager
 starts workers as background commands, so it can keep talking with you and is
 notified when each one finishes. The manager also chooses each worker's role
-(`dev`, `tester`, `reviewer`, `qa-po`, the optional `ui-ux` and `security`, or any other name) and its engine or profile.
+(`dev`, `tester`, `reviewer`, `qa-po`, the optional `ui-ux`, `security` and `writer`, or any other name) and its engine or profile.
 
 ## Why this saves tokens
 
@@ -246,7 +246,7 @@ names list every match. A directory that is not a git repository is accepted, an
 `squad init` creates `.squad/` there.
 
 Each launch runs `squad init` and installs the role prompts `manager-devkit`,
-`dev`, `tester`, `reviewer`, `qa-po`, `researcher`, `scout`, and the optional `ui-ux` and `security` roles into `.squad/roles/`. Role files that still
+`dev`, `tester`, `reviewer`, `qa-po`, `researcher`, `scout`, and the optional `ui-ux`, `security` and `writer` roles into `.squad/roles/`. The `writer` role covers prose people will read: a friendly, close voice with depth, a diplomat's tact and a journalist's precision, and no machine-sounding filler or invented material. Role files that still
 start with the `<!-- squad-devkit template` line are refreshed from
 `templates/devkit/`. Delete that line to keep your own edits; the launcher then
 only prints a note when the template changes.

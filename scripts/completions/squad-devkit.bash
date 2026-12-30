@@ -71,7 +71,7 @@ _squad_worker() {
 
   local opts="--engine --role --title --brief --brief-file --project --profile --model --model-tier --tier-reason --verify --models --mcp --all-mcp --timeout --worktree --no-worktree --yolo --sandbox --no-sandbox --manager --list --stop --merge --diff --discard --plan --no-plan --clone --init --override-review --own --no-plan-context --parent --budget-tokens --max-children --tree --json -h --help"
   local engines="claude codex opencode grok agy ccr"
-  local roles="dev tester reviewer researcher scout ui-ux security manager-devkit sub-manager"
+  local roles="dev tester reviewer qa-po researcher scout ui-ux security writer manager-devkit sub-manager"
   local profiles="high medium max"
 
   case "$prev" in
