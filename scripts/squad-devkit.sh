@@ -1164,7 +1164,7 @@ refresh_project_roles() {
   local source=""
   local destination=""
   mkdir -p "$target_project/.squad/roles"
-  for role in manager-devkit manager-hierarchy dev tester reviewer qa-po researcher scout ui-ux security sub-manager; do
+  for role in manager-devkit manager-hierarchy dev tester reviewer qa-po researcher scout ui-ux security writer sub-manager; do
     source="$script_dir/../templates/devkit/$role.md"
     destination="$target_project/.squad/roles/$role.md"
     if [[ ! -e "$destination" ]]; then

@@ -86,7 +86,7 @@ _squad_devkit() {
 _squad_worker() {
   _arguments -s -S \
     '--engine[Worker engine]:engine:(claude codex opencode grok agy ccr)' \
-    '--role[Role prompt]:role:(dev tester reviewer researcher scout ui-ux security manager-devkit sub-manager)' \
+    '--role[Role prompt]:role:(dev tester reviewer qa-po researcher scout ui-ux security writer manager-devkit sub-manager)' \
     '--title[Task title]:title:' \
     '--brief[Task brief]:brief:' \
     '--brief-file[Read brief from file]:file:_files' \
