@@ -424,44 +424,201 @@ run_limited_output() {
   return "$rc"
 }
 
+# One line per herdr pane: pane_id<TAB>tab_label<TAB>title<TAB>agent_status. Fetches pane/tab lists once.
+herdr_pane_labels() {
+  local panes_json tabs_json
+  panes_json="$(run_limited 2 herdr pane list || true)"
+  [[ -n "$panes_json" ]] && printf '%s' "$panes_json" | squad_jq -e '.result.panes' >/dev/null 2>&1 || panes_json='{"result":{"panes":[]}}'
+  tabs_json="$(run_limited 2 herdr tab list || true)"
+  [[ -n "$tabs_json" ]] && printf '%s' "$tabs_json" | squad_jq -e '.result.tabs' >/dev/null 2>&1 || tabs_json='{"result":{"tabs":[]}}'
+  printf '%s' "$panes_json" | squad_jq -r --argjson tabs "$tabs_json" '
+    (reduce ($tabs.result.tabs[]?) as $t ({}; .[$t.tab_id] = ($t.label // ""))) as $tabmap
+    | .result.panes[]?
+    | select((.pane_id | type) == "string" and (.pane_id | length) > 0)
+    | (($tabmap[.tab_id // ""] // "") | gsub("[[:cntrl:]]"; "") | gsub("[[:space:]]+"; " ") | sub("^ +"; "") | sub(" +$"; "")) as $lbl
+    | (if ($lbl | length) > 0 and ($lbl | test("^[0-9]+$") | not) then $lbl else "" end) as $tab
+    | ((.terminal_title_stripped // "") | gsub("[[:cntrl:]]"; "") | gsub("[[:space:]]+"; " ") | sub("^ +"; "") | sub(" +$"; "")) as $raw
+    | (if ($raw | length) > 60 then ($raw[0:59] + "…") else $raw end) as $title
+    | ((.agent_status // "") | gsub("[[:cntrl:]]"; "") | gsub("[[:space:]]+"; " ") | sub("^ +"; "") | sub(" +$"; "")) as $status
+    | "\(.pane_id)\t\($tab)\t\($title)\t\($status)"
+  ' 2>/dev/null || true
+}
+
 cmd_list() {
   local n=0 entry label kind workspace key source agent status title workers text="" listing=""
+  local seen_ws=$'\n' line uline ids block running in_unmerged widx pane_id herdr_panes="" need_herdr=0
+  local ws_count=0 all_ws=1 single_ws="" single_ws_ok=0 multi_ws=0 display base suffix name title_text candidate dot
+  local tab_lbl pane_title pane_status row hint extra name_html w_hdr wline wid wengine wrole wpid_tag wpid_num wtitle i
+  local -a ws_paths ws_outputs lines
+  tg_list_esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+  tg_list_dot() {
+    case "${1:-}" in
+      working) printf '🟢' ;;
+      blocked) printf '🟡' ;;
+      idle|done) printf '⚪' ;;
+      *) printf '⚫' ;;
+    esac
+  }
+  tg_list_ws_display() {
+    local d="$1"
+    if [[ -n "${HOME:-}" ]]; then
+      if [[ "$d" == "$HOME" ]]; then
+        d="~"
+      elif [[ "$d" == "$HOME/"* ]]; then
+        d="~/${d#"$HOME/"}"
+      fi
+    fi
+    printf '%s' "$d"
+  }
   load_managers
   if ((${#managers[@]} == 0)); then
     reply "No managers running. Start squad-devkit inside herdr or tmux."
     return
   fi
   for entry in "${managers[@]}"; do
+    workspace="$(jf "$entry" '.workspace // ""')"
+    if [[ -z "$workspace" ]]; then
+      all_ws=0
+    elif [[ "$seen_ws" != *$'\n'"$workspace"$'\n'* ]]; then
+      seen_ws="$seen_ws$workspace"$'\n'
+      ws_count=$((ws_count + 1))
+      single_ws="$workspace"
+    fi
+    if [[ "$(jf "$entry" '.pane.kind // ""')" == herdr && "$(jf "$entry" '.source // ""')" != herdr-auto ]] && command -v herdr >/dev/null 2>&1; then
+      need_herdr=1
+    fi
+  done
+  if ((ws_count == 1 && all_ws)); then
+    single_ws_ok=1
+  else
+    multi_ws=1
+  fi
+  if ((need_herdr)); then
+    herdr_panes="$(herdr_pane_labels)"
+  fi
+  seen_ws=$'\n'
+  for entry in "${managers[@]}"; do
     n=$((n + 1))
     label="$(jf "$entry" .label)"
     kind="$(jf "$entry" .pane.kind)"
-    workspace="$(jf "$entry" .workspace)"
+    workspace="$(jf "$entry" '.workspace // ""')"
     key="$(entry_key "$entry")"
     source="$(jf "$entry" '.source // ""')"
     listing="$listing$key"$'\t'"$label"$'\n'
+    base="${workspace##*/}"
+    suffix=""
+    if ((multi_ws)) && [[ -n "$base" ]]; then
+      suffix=" · $(tg_list_esc "$base")"
+    fi
     if [[ "$source" == herdr-auto ]]; then
       agent="$(jf "$entry" '.agent // "agent"')"
       status="$(jf "$entry" '.status // "unknown"')"
       title="$(jf "$entry" '.title // ""' | tr -d '\000-\037\177')"
-      local hint
       hint="$(herdr_context_hint "$(jf "$entry" '.pane.id // ""')" "$agent" "$title" "$workspace")"
-      if [[ -n "$hint" ]]; then
-        text="$text$n. $label [$agent · $status] $hint"$'\n'
+      [[ -n "$hint" ]] || hint="$title"
+      name="$label"
+      candidate="$hint"
+      dot="$(tg_list_dot "$status")"
+      title_text=""
+      if [[ -n "$candidate" && "$candidate" != "$name" ]] && [[ "$(printf '%s' "$candidate" | tr '[:upper:]' '[:lower:]')" != "claude code" ]]; then
+        title_text="$(tg_list_esc "$candidate")"
+      fi
+      name_html="<b>$(tg_list_esc "$name")</b>"
+      if [[ -n "$title_text" ]]; then
+        lines+=("$dot $n. $name_html — $title_text$suffix")
       else
-        text="$text$n. $label [$agent · $status]"$'\n'
+        lines+=("$dot $n. $name_html$suffix")
       fi
       continue
     fi
     [[ "$kind" != none ]] || kind="not reachable"
-    workers="$(run_limited 5 bash -c 'cd "$1" && "$2" --list' _ "$workspace" "$script_dir/squad-worker.sh" |
-      head -n 5 | tr -d '\000-\010\013-\037\177' | cut -c 1-200 || true)"
-    text="$text$n. $label [$kind]"$'\n'
-    if [[ -n "$workers" ]]; then
-      text="$text$(printf '%s\n' "$workers" | sed 's/^/    /')"$'\n'
+    tab_lbl=""; pane_title=""; pane_status=""; row=""
+    if [[ "$kind" == herdr ]]; then
+      pane_id="$(jf "$entry" '.pane.id // ""')"
+      if [[ -n "$pane_id" && -n "$herdr_panes" ]]; then
+        row="$(printf '%s\n' "$herdr_panes" | awk -F '\t' -v id="$pane_id" '$1 == id { printf "%s\037%s\037%s", $2, $3, $4; exit }')"
+        if [[ -n "$row" ]]; then
+          IFS=$'\037' read -r tab_lbl pane_title pane_status <<<"$row"
+        fi
+      fi
+    fi
+    name="$label"
+    if [[ -n "$tab_lbl" ]]; then
+      name="$tab_lbl"
+    elif [[ -n "$base" && "$name" == "$base/"* ]]; then
+      name="${name#"$base/"}"
+    fi
+    candidate="$pane_title"
+    dot="$(tg_list_dot "$pane_status")"
+    title_text=""
+    if [[ -n "$candidate" && "$candidate" != "$name" ]] && [[ "$(printf '%s' "$candidate" | tr '[:upper:]' '[:lower:]')" != "claude code" ]]; then
+      title_text="$(tg_list_esc "$candidate")"
+    fi
+    extra=""
+    if [[ "$kind" != herdr ]]; then
+      extra=" · $(tg_list_esc "$kind")"
+    fi
+    name_html="<b>$(tg_list_esc "$name")</b>"
+    if [[ -n "$title_text" ]]; then
+      lines+=("$dot $n. $name_html$extra — $title_text$suffix")
+    else
+      lines+=("$dot $n. $name_html$extra$suffix")
+    fi
+    if [[ -n "$workspace" && "$seen_ws" != *$'\n'"$workspace"$'\n'* ]]; then
+      seen_ws="$seen_ws$workspace"$'\n'
+      workers="$(run_limited 15 bash -c 'cd "$1" && "$2" --list' _ "$workspace" "$script_dir/squad-worker.sh" |
+        tr -d '\000-\010\013-\037\177' | cut -c 1-200 || true)"
+      ws_paths+=("$workspace")
+      ws_outputs+=("$workers")
     fi
   done
   printf '%s' "$listing" >"$state_dir/lastlist"
-  reply "$text"
+  text="<b>📋 $n manager</b>"
+  if ((single_ws_ok)); then
+    text="$text · $(tg_list_esc "$(tg_list_ws_display "$single_ws")")"
+  fi
+  text="$text"$'\n\n'"${lines[0]}"
+  for ((i = 1; i < ${#lines[@]}; i++)); do
+    text="$text"$'\n'"${lines[$i]}"
+  done
+  for ((widx = 0; widx < ${#ws_paths[@]}; widx++)); do
+    workers="${ws_outputs[$widx]}"
+    [[ -n "$workers" ]] || continue
+    workspace="${ws_paths[$widx]}"
+    display="$(tg_list_ws_display "$workspace")"
+    block="" running=0 in_unmerged=0 ids=""
+    while IFS= read -r line; do
+      if [[ "$line" == "Unmerged worktrees"* ]]; then
+        in_unmerged=1
+        continue
+      fi
+      if ((in_unmerged)); then
+        uline="${line#"${line%%[![:space:]]*}"}"
+        [[ -n "$uline" ]] || continue
+        uline="${uline%% *}"
+        ids="${ids:+$ids, }$uline"
+      elif ((running < 5)); then
+        read -r wid wengine wrole wpid_tag wpid_num wtitle <<<"$line" || true
+        [[ "$wpid_tag" == "pid" ]] || continue
+        wline="• $(tg_list_esc "$wid") · $(tg_list_esc "$wengine") · $(tg_list_esc "$wrole")"
+        if [[ -n "$wtitle" && "$wtitle" != "Goal" ]]; then
+          wline="$wline — $(tg_list_esc "$wtitle")"
+        fi
+        block="$block$wline"$'\n'
+        running=$((running + 1))
+      fi
+    done <<<"$workers"
+    if [[ -n "$ids" ]]; then
+      block="$block<b>🧩 Chưa merge:</b> $(tg_list_esc "$ids")"$'\n'
+    fi
+    [[ -n "$block" ]] || continue
+    w_hdr="<b>⚙️ Worker đang chạy ($running)</b>"
+    if ((multi_ws)); then
+      w_hdr="$w_hdr · $(tg_list_esc "$display")"
+    fi
+    text="$text"$'\n\n'"$w_hdr"$'\n'"${block%$'\n'}"
+  done
+  send_msg "" "" "$text" "" "" 1 || log "send-failed reply"
   log "list managers=$n"
 }
 

@@ -22,7 +22,7 @@ A worker joins the squad, receives a structured task from the manager, runs once
 without interaction, completes the task with its report, and leaves. The manager
 starts workers as background commands, so it can keep talking with you and is
 notified when each one finishes. The manager also chooses each worker's role
-(`dev`, `tester`, `reviewer`, the optional `ui-ux` and `security`, or any other name) and its engine or profile.
+(`dev`, `tester`, `reviewer`, `qa-po`, the optional `ui-ux` and `security`, or any other name) and its engine or profile.
 
 ## Why this saves tokens
 
@@ -108,7 +108,9 @@ The manager coordinates and does not write code. Its role
    defects. After two failed rounds, move up the trust order, split the task,
    or ask you.
 9. Stop workers that are no longer needed, run the full acceptance checks,
-   add a reviewer for high-risk changes, and report to you with evidence.
+   add a reviewer for high-risk changes, add a `qa-po` worker to review a dev
+   diff as QA-QC and BA-PO before merging moderate- and high-risk work, and
+   report to you with evidence.
 
 The launcher runs the manager through `scripts/lib/squad-devkit-manager.sh`.
 This wrapper:
@@ -244,7 +246,7 @@ names list every match. A directory that is not a git repository is accepted, an
 `squad init` creates `.squad/` there.
 
 Each launch runs `squad init` and installs the role prompts `manager-devkit`,
-`dev`, `tester`, `reviewer`, `researcher`, `scout`, and the optional `ui-ux` and `security` roles into `.squad/roles/`. Role files that still
+`dev`, `tester`, `reviewer`, `qa-po`, `researcher`, `scout`, and the optional `ui-ux` and `security` roles into `.squad/roles/`. Role files that still
 start with the `<!-- squad-devkit template` line are refreshed from
 `templates/devkit/`. Delete that line to keep your own edits; the launcher then
 only prints a note when the template changes.
@@ -402,7 +404,7 @@ brief with a `## Verification` section produced no verification evidence.
 the reason.
 
 **Brief lint.** `squad-worker` warns when a brief lacks `Files you own`,
-`Acceptance` or `Verification` (read-only roles — reviewer, researcher, docs —
+`Acceptance` or `Verification` (read-only roles — reviewer, `qa-po`, researcher, docs —
 only need `Acceptance`; fix and continue rounds are skipped).
 `SQUAD_WORKER_BRIEF_LINT` is `warn` (default), `strict` (exit 2 before the run
 starts) or `off`.
@@ -461,7 +463,7 @@ edit them.)
   with a three-way merge through a temporary index, leaves them uncommitted,
   and removes the worktree and branch. Conflicts keep standard markers in the
   listed files and keep the worktree until `--discard`.
-- **Choose**: reviewers, scouts, researchers and security workers read the project directly;
+- **Choose**: reviewers, `qa-po`, scouts, researchers and security workers read the project directly;
   `--worktree` forces isolation, `--no-worktree` edits in place, and
   `SQUAD_WORKER_WORKTREE=0` turns isolation off.
 
@@ -776,7 +778,7 @@ Phone commands:
 - `/read [n|name]` (or `/screen`) captures and sends the full latest 35 clean lines of the pane's screen (defaults to the current target). Only for panes started by squad-devkit, and the output is redacted.
 - `/key [n|name] <Enter|Esc|C-c|Tab|Up|Down|Space>` sends one allowlisted control key to the pane.
 - `/plan [slug]` lists plan bundles (first 10) or shows one bundle's status table in monospace; without a slug it uses the current workspace.
-- **Auto-reply & quick-action buttons:** Claude Code managers push their reply via hook; auto-discovered `herdr` panes are watched after each Telegram message and automatically send a concise summary back to Telegram once their turn finishes (`working` → `idle`/`done`/`blocked`). By default only short notices are pushed (`TELEGRAM_PUSH_CONTENT=0`); set `TELEGRAM_PUSH_CONTENT=1` to restore full (still redacted) replies. Every reply includes inline buttons (`▶ Tiếp tục`, `📄 Đọc thêm`, `⏹ Dừng (Esc)`, `📋 /list`, or `✓ Yes (y)` / `✗ No (n)` when waiting for approval).
+- **Auto-reply & quick-action buttons:** Claude Code managers push their reply via hook; auto-discovered `herdr` panes are watched after each Telegram message and automatically send a concise summary back to Telegram once their turn finishes (`working` → `idle`/`done`/`blocked`). By default only short notices are pushed (`TELEGRAM_PUSH_CONTENT=0`); set `TELEGRAM_PUSH_CONTENT=1` to restore full (still redacted) replies. Every reply includes inline buttons (`▶ Tiếp tục`, `📄 Đọc thêm`, `⏹ Dừng (Esc)`, `📋 /list`, or `✓ Yes (y)` / `✗ No (n)` when waiting for approval). Idle "Claude is waiting for your input" notices are no longer pushed, while permission prompts still are; set `TELEGRAM_NOTIFY_IDLE=1` in `telegram.env` to bring the idle notices back.
 - Plain text goes to the current target. Replying to a bot message (including `/read` output) sends your text to the target that message came from.
 - `/help` lists the commands. Text longer than 2000 characters is rejected.
 
@@ -814,7 +816,9 @@ Telegram's servers, so exclude those workspaces:
   `/list`.
 - Phone copies of worker results are sent even when desktop notifications are off
   (`SQUAD_DEVKIT_NOTIFY=0` or `notify=0` in the devkit config); those settings
-  only silence the desktop layer.
+  only silence the desktop layer. Successful worker-done alerts are not pushed to
+  Telegram (failures still are); set `TELEGRAM_NOTIFY_WORKER_DONE=1` in
+  `telegram.env` to bring the success alerts back.
 
 To stop: `squad-devkit telegram stop`. To remove it, stop the daemon and delete
 `~/.config/squad-devkit/telegram.env`; with no config, the hooks and registry do
@@ -1017,7 +1021,9 @@ What it shows:
 
 **One deck per tab.** Each tab shows only its own workers: when `SQUAD_MANAGER_ID` is set, the deck keeps the runs whose status file has the same `manager=` line (the 30-run cap counts that tab's runs). A session not started by squad-devkit has no manager id and shows every run of the session.
 
-**When it opens.** The pane opens when a worker of this tab runs, and closes 60 seconds after the last one stops. The band and the status line follow the same rule: they show only while a worker runs or within 60 seconds after, and are cleared otherwise. `/deck` (or `/deck open`) opens it at any width and pins it, so it stays open; `/deck close` unpins and closes it, `/deck layout auto|compact|wide|mini` sets the layout, and `/deck theme auto|christmas|off` controls the seasonal Christmas theme (auto-enabled in December, auto-off from January). If you close the pane yourself (its mark or Esc) it is unpinned and does not reopen until a new worker starts. Claude Code seats a pane nobody asked for only from 144 columns (110 once you have opened it yourself); below that only the band shows. Data refreshes every two seconds while a worker runs or the pane is open, and every ten seconds otherwise.
+**When it opens.** The pane opens when a worker of this tab runs, and closes 60 seconds after the last one stops. The band and the status line follow the same rule: they show only while a worker runs or within 60 seconds after, and are cleared otherwise. `/deck` (or `/deck open`) opens it at any width and pins it, so it stays open; `/deck close` unpins and closes it, `/deck layout auto|compact|wide|mini` sets the layout, and `/deck theme auto|christmas|tet|off` controls the seasonal theme (`auto` draws the Christmas sky on Dec 1–25 and the Tết sky on Dec 26–31 and in January–February, and stays off otherwise). If you close the pane yourself (its mark or Esc) it is unpinned and does not reopen until a new worker starts. Claude Code seats a pane nobody asked for only from 144 columns (110 once you have opened it yourself); below that only the band shows. Data refreshes every two seconds while a worker runs or the pane is open, and every ten seconds otherwise.
+
+**Seasonal theme.** `theme=auto` (the default) draws the Christmas sky on Dec 1–25 (a single-line band above the prompt, vertical snowfall inside the pane, and a gliding reindeer and Santa sleigh) and the Tết sky on Dec 26–31 and in January–February (falling blossoms, flashing fireworks, a gliding `🦁🧨🧧💰` sprite, and a `Chúc Mừng Năm Mới · Happy New Year` band; the status line uses a 🧧 prefix). `SQUAD_THEME=christmas|tet|auto|off` (or `theme=` in the config, environment wins) switches it immediately, and `/deck theme auto|christmas|tet|off` sets it for one session; `tet` also accepts `lunar`, `newyear`, and `new-year`. The animation runs on its own lightweight ticker, separate from the 2-second data refresh: it advances only the `frame` atom (no file read, no subprocess, no IPC), only while the band or the pane rendered, and stops when the theme is off. `SQUAD_THEME_FPS` (1–4, default 2 = 500 ms) sets its frame rate; it is read once per session.
 
 The workers directory is `$SQUAD_DEVKIT_WORKSPACE/.squad/workers`, or `<session directory>/.squad/workers` when that is unset. Test the mod with `claude plugin validate mods/squad-deck` and `claude plugin test mods/squad-deck`.
 

@@ -196,12 +196,54 @@ jq -nc --arg t "$transcript" '{transcript_path:$t}' | "$hook" stop proj/m1
 jq -nc --arg t "$transcript" '{transcript_path:$t}' | "$hook" stop proj/m1
 [[ "$(jq -r .text "$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)")" == "step 60" ]] || fail
 rm -f "$SQUAD_DEVKIT_TELEGRAM_STATE"/outbox/*.json
+# Stop input with last_assistant_message: queued without reading the transcript.
+hook_out="$(jq -nc '{last_assistant_message:"direct reply",transcript_path:"/nonexistent"}' | "$hook" stop proj/m1)"
+[[ -z "$hook_out" ]] || fail
+[[ "$(outbox_count)" == 1 ]] || fail
+[[ "$(jq -r .text "$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)")" == "direct reply" ]] || fail
+rm -f "$SQUAD_DEVKIT_TELEGRAM_STATE"/outbox/*.json
+# Transcript race: Stop runs while only a thinking entry exists after the
+# prompt; the text entry is appended shortly after and the hook retries.
+{
+  jq -nc '{type:"user",message:{content:"fast turn"}}'
+  jq -nc '{type:"assistant",message:{content:[{type:"thinking",thinking:"hmm"}]}}'
+} >"$transcript"
+( sleep 0.5; jq -nc '{type:"assistant",message:{content:[{type:"text",text:"fast answer"}]}}' >>"$transcript" ) &
+append_pid=$!
+jq -nc --arg t "$transcript" '{transcript_path:$t}' | "$hook" stop proj/m1 || fail
+wait "$append_pid" || true
+[[ "$(outbox_count)" == 1 ]] || fail
+[[ "$(jq -r .text "$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)")" == "fast answer" ]] || fail
+rm -f "$SQUAD_DEVKIT_TELEGRAM_STATE"/outbox/*.json
+# A turn with no text at all queues nothing and gives up within ~4s.
+{
+  jq -nc '{type:"user",message:{content:"silent turn"}}'
+  jq -nc '{type:"assistant",message:{content:[{type:"thinking",thinking:"hmm"}]}}'
+} >"$transcript"
+SECONDS=0
+jq -nc --arg t "$transcript" '{transcript_path:$t}' | "$hook" stop proj/m1 || fail
+elapsed=$SECONDS
+[[ "$(outbox_count)" == 0 ]] || fail
+[[ "$elapsed" -le 4 ]] || fail
 hook_out="$(jq -nc '{message:"Claude needs your permission to use Bash"}' | "$hook" notification proj/m1)"
 [[ -z "$hook_out" ]] || fail
 file="$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)"
 [[ "$(jq -r .kind "$file")" == waiting ]] || fail
 [[ "$(jq -r .text "$file")" == 'Claude needs your permission to use Bash' ]] || fail
 rm -f "$SQUAD_DEVKIT_TELEGRAM_STATE"/outbox/*.json
+# Idle prompts queue nothing: by notification_type, or by message text alone.
+hook_out="$(jq -nc '{notification_type:"idle_prompt",message:"anything"}' | "$hook" notification proj/m1)"
+[[ -z "$hook_out" && "$(outbox_count)" == 0 ]] || fail
+hook_out="$(jq -nc '{message:"Claude is waiting for your input"}' | "$hook" notification proj/m1)"
+[[ -z "$hook_out" && "$(outbox_count)" == 0 ]] || fail
+# TELEGRAM_NOTIFY_IDLE=1 brings idle prompts back.
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42" "export TELEGRAM_NOTIFY_IDLE=\"1\""
+hook_out="$(jq -nc '{notification_type:"idle_prompt",message:"Claude is waiting for your input"}' | "$hook" notification proj/m1)"
+[[ -z "$hook_out" && "$(outbox_count)" == 1 ]] || fail
+file="$SQUAD_DEVKIT_TELEGRAM_STATE/outbox/$(outbox)"
+[[ "$(jq -r .kind "$file")" == waiting && "$(jq -r .text "$file")" == 'Claude is waiting for your input' ]] || fail
+rm -f "$SQUAD_DEVKIT_TELEGRAM_STATE"/outbox/*.json
+write_config "TELEGRAM_BOT_TOKEN=$token" "TELEGRAM_CHAT_ID=42"
 # Bad input still exits 0 and spools nothing.
 status=0
 hook_out="$(printf 'not json' | "$hook" stop proj/m1)" || status=$?

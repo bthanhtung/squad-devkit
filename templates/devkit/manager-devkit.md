@@ -133,7 +133,9 @@ Workers may question you, and each other, when the brief is ambiguous or they se
 Sub-managers are only for high complexity with two or more independent areas; read `.squad/roles/manager-hierarchy.md` before using them.
 
 ## 7. Verify every result
-In a git repository each editing worker works in its own worktree (branch `squad/<id>`), so parallel workers cannot overwrite each other and the project stays untouched until you merge. Reviewers, scouts, and researchers read the project directly (reviewers and scouts are read-only at the engine level); use `--no-worktree` when a task must edit in place.
+In a git repository each editing worker works in its own worktree (branch `squad/<id>`), so parallel workers cannot overwrite each other and the project stays untouched until you merge. Reviewers, `qa-po`, scouts, and researchers read the project directly (reviewers and scouts are read-only at the engine level); use `--no-worktree` when a task must edit in place.
+
+**QA-QC + BA-PO gate.** Before you verify and merge a dev result, start one `qa-po` worker on its diff unless the task is low risk: required for moderate or high risk, any task with a spec or acceptance criteria from a ticket or design, and any change to a flow, gate, redirect, API contract, payment, consent or tracking; skip it for docs, comments, mechanical edits and research. For high risk, run two in parallel (`qa-N` focused on QA-QC, `po-N` on BA-PO) on a more trusted model. Brief it with the dev's original brief, the spec or acceptance criteria, any state × entry × config matrix, and the worktree path with `git -C <worktree> diff <base>`. Drop findings that are wrong or out of scope (one line of why), send blockers and majors back to the same dev worker ID as a fix round, gather `ASK-PO` questions for the human in one batch, and state the gate's verdict in your final report.
 
 A report is a claim, not proof. For each finished worker:
 - Read its report and its diff (`git -C <worktree> diff <base>`, both given in the report). Check every acceptance criterion against the code.

@@ -33,8 +33,7 @@ daemon_script="$devkit/scripts/squad-telegram.sh"
 cat >"$devkit/scripts/squad-worker.sh" <<'EOF'
 #!/usr/bin/env bash
 [[ "${1:-}" == --list ]] || exit 2
-echo "workers of $(basename "$PWD")"
-for n in 1 2 3 4 5 6 7; do echo "worker-$n running"; done
+for n in 0 1 2 3 4 5 6 7; do printf '%-12s %-7s %-10s pid %-7s %s\n' "worker-$n" omp dev "10$n" "Task $n"; done
 EOF
 chmod +x "$devkit/scripts/squad-worker.sh"
 
@@ -187,16 +186,140 @@ run_once
 [[ "$(sent_count)" == 1 ]] || fail
 [[ "$(jq -r 'select(.method == "sendMessage") | .body.chat_id' "$calls")" == 42 ]] || fail
 list="$(sent_texts)"
-[[ "$list" == *"projA/manager-1 [herdr]"* && "$list" == *"projB/manager-1 [tmux]"* ]] || fail
-[[ "$list" == *"projC/manager-1 [not reachable]"* ]] || fail
-[[ "$list" != *projD* ]] || fail
-[[ "$list" == *"workers of projA"* && "$list" == *"worker-4 running"* && "$list" != *"worker-5 running"* ]] || { echo "$list" >&2; fail; }
-[[ "$(jq -r 'select(.method == "sendMessage") | .body.parse_mode' "$calls")" == HTML ]] || fail
 n_a="$(num_of projA/manager-1)"
 n_b="$(num_of projB/manager-1)"
 n_c="$(num_of projC/manager-1)"
 [[ -n "$n_a" && -n "$n_b" && -n "$n_c" ]] || fail
+[[ "$(printf '%s\n' "$list" | sed -n 1p)" == "<b>📋 3 manager</b>" ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"⚫ $n_a. <b>manager-1</b> · projA"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"⚫ $n_b. <b>manager-1</b> · tmux · projB"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"⚫ $n_c. <b>manager-1</b> · not reachable · projC"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" != *projD* ]] || fail
+[[ "$list" == *"<b>⚙️ Worker đang chạy (5)</b>"* && "$list" == *"• worker-4 · omp · dev — Task 4"* && "$list" != *"worker-5"* ]] || { echo "$list" >&2; fail; }
+[[ "$(jq -r 'select(.method == "sendMessage") | .body.parse_mode' "$calls")" == HTML ]] || fail
 [[ ! -e "$HOME/.config" ]] || true
+
+# 2b. /list: one worker/worktree block per workspace, once even with two managers.
+ws_dup="$temp_directory/ws/wsdup"
+ws_none="$temp_directory/ws/wsnone"
+mkdir -p "$ws_dup" "$ws_none"
+sleep 300 & pid_e=$!
+sleep 300 & pid_f=$!
+sleep 300 & pid_g=$!
+keep_pids+=("$pid_e" "$pid_f" "$pid_g")
+tg_registry_write dup/manager-1 manager-1 "$ws_dup" "$pid_e" claude
+tg_registry_write dup/manager-2 manager-2 "$ws_dup" "$pid_f" claude
+tg_registry_write none/manager-1 manager-1 "$ws_none" "$pid_g" claude
+cat >"$devkit/scripts/squad-worker.sh" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == --list ]] || exit 2
+echo "list $PWD" >>"$FAKE_DIR/list_calls.log"
+case "$(basename "$PWD")" in
+  wsdup)
+    printf '%-12s %-7s %-10s pid %-7s %s\n' worker-dup omp researcher 4321 Goal
+    echo "Unmerged worktrees (squad-worker --merge <id> or --discard <id>):"
+    echo "  t-deck  /tmp/wt/t-deck"
+    echo "  be-envver  /tmp/wt/be-envver"
+    ;;
+  wsnone) echo "No running workers." ;;
+esac
+EOF
+chmod +x "$devkit/scripts/squad-worker.sh"
+reset_fake
+rm -f "$FAKE_DIR/list_calls.log"
+fixture "$(upd 21 42 private "/list")"
+run_once
+list="$(sent_texts)"
+[[ "$list" == *"dup/manager-1"* && "$list" == *"dup/manager-2"* ]] || { echo "$list" >&2; fail; }
+[[ "$(printf '%s\n' "$list" | grep -c '^• worker-dup · omp · researcher$')" == 1 ]] || { echo "$list" >&2; fail; }
+[[ "$list" != *"Goal"* ]] || { echo "$list" >&2; fail; }
+[[ "$(printf '%s\n' "$list" | grep -c '<b>🧩 Chưa merge:</b> t-deck, be-envver')" == 1 ]] || { echo "$list" >&2; fail; }
+[[ "$(printf '%s\n' "$list" | grep -c "<b>⚙️ Worker đang chạy (1)</b> · $ws_dup")" == 1 ]] || { echo "$list" >&2; fail; }
+[[ "$list" != *"/tmp/wt/"* && "$list" != *"$ws_none"* && "$list" != *"No running workers."* ]] || { echo "$list" >&2; fail; }
+[[ "$(grep -c "list $ws_dup\$" "$FAKE_DIR/list_calls.log")" == 1 ]] || { cat "$FAKE_DIR/list_calls.log" >&2; fail; }
+cat >"$devkit/scripts/squad-worker.sh" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == --list ]] || exit 2
+for n in 1 2 3 4 5 6 7; do printf '%-12s %-7s %-10s pid %-7s %s\n' "worker-$n" omp dev "10$n" "Task $n"; done
+EOF
+chmod +x "$devkit/scripts/squad-worker.sh"
+
+# 2c. /list: registered herdr managers show pane tab label + title; pane/tab list
+# run once; a slow squad-worker --list (6s) still yields the workspace block.
+ws_herdr="$temp_directory/ws/wsherdr"
+mkdir -p "$ws_herdr"
+sleep 300 & pid_h=$!
+keep_pids+=("$pid_h")
+HERDR_PANE_ID=w1:pTD tg_registry_write herdrpane/manager-1 manager-1 "$ws_herdr" "$pid_h" claude
+sleep 300 & pid_i=$!
+sleep 300 & pid_j=$!
+sleep 300 & pid_k=$!
+keep_pids+=("$pid_i" "$pid_j" "$pid_k")
+HERDR_PANE_ID=w1:pCC tg_registry_write herdrcc/manager-1 manager-1 "$ws_herdr" "$pid_i" claude
+HERDR_PANE_ID=w1:pDONE tg_registry_write herdrdone/manager-1 manager-1 "$ws_herdr" "$pid_j" claude
+HERDR_PANE_ID=w1:pMISS tg_registry_write herdrmiss/manager-1 manager-1 "$ws_herdr" "$pid_k" claude
+cat >"$bin/herdr" <<'EOF'
+#!/usr/bin/env bash
+printf 'herdr' >>"$FAKE_DIR/herdr_list.log"
+printf ' <%s>' "$@" >>"$FAKE_DIR/herdr_list.log"
+echo >>"$FAKE_DIR/herdr_list.log"
+case "$1 $2" in
+  "pane list") cat <<'JSON'
+{"result":{"panes":[{"pane_id":"w1:pTD","tab_id":"w1:t2G","label":"","terminal_title_stripped":"Trạng thái 4 IP phía TNEX","agent_status":"idle"},
+{"pane_id":"p_1","tab_id":"w1:t3H","label":"","terminal_title_stripped":"Pane title","agent_status":"working"},
+{"pane_id":"w1:pCC","tab_id":"w1:tCC","label":"","terminal_title_stripped":"Claude Code","agent_status":"blocked"},
+{"pane_id":"w1:pDONE","tab_id":"w1:tDONE","label":"","terminal_title_stripped":"Finished task","agent_status":"done"}]}}
+JSON
+    ;;
+  "tab list") cat <<'JSON'
+{"result":{"tabs":[{"tab_id":"w1:t2G","label":"FLG-4994","number":80},{"tab_id":"w1:t3H","label":"42","number":81},
+{"tab_id":"w1:tCC","label":"My & Tab","number":82},{"tab_id":"w1:tDONE","label":"DoneTab","number":83}]}}
+JSON
+    ;;
+  *) echo '{"result":{}}' ;;
+esac
+EOF
+chmod +x "$bin/herdr"
+cat >"$devkit/scripts/squad-worker.sh" <<EOF
+#!/usr/bin/env bash
+[[ "\${1:-}" == --list ]] || exit 2
+if [[ "\$PWD" == "$ws_herdr" ]]; then sleep 6; printf '%-12s %-7s %-10s pid %-7s %s\n' worker-slow omp dev 777 "Slow task"; else echo "No running workers."; fi
+EOF
+chmod +x "$devkit/scripts/squad-worker.sh"
+reset_fake
+rm -f "$FAKE_DIR/herdr_list.log"
+fixture "$(upd 22 42 private "/list")"
+run_once
+list="$(sent_texts)"
+n_td="$(num_of herdrpane/manager-1)"
+n_cc="$(num_of herdrcc/manager-1)"
+n_done="$(num_of herdrdone/manager-1)"
+n_miss="$(num_of herdrmiss/manager-1)"
+[[ -n "$n_td" && -n "$n_cc" && -n "$n_done" && -n "$n_miss" ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"⚪ $n_td. <b>FLG-4994</b> — Trạng thái 4 IP phía TNEX · wsherdr"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"🟢 $n_a. <b>manager-1</b> — Pane title · projA"* && "$list" != *"· 42"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"🟡 $n_cc. <b>My &amp; Tab</b> · wsherdr"* && "$list" != *"My & Tab"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" != *"Claude Code"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"⚪ $n_done. <b>DoneTab</b> — Finished task · wsherdr"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"⚫ $n_miss. <b>herdrmiss/manager-1</b> · wsherdr"* ]] || { echo "$list" >&2; fail; }
+[[ "$(printf '%s\n' "$list" | grep -c "<b>⚙️ Worker đang chạy (1)</b> · $ws_herdr")" == 1 ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"• worker-slow · omp · dev — Slow task"* ]] || { echo "$list" >&2; fail; }
+[[ "$(jq -r 'select(.method == "sendMessage") | .body.parse_mode' "$calls")" == HTML ]] || fail
+[[ "$(grep -cF 'herdr <pane> <list>' "$FAKE_DIR/herdr_list.log")" == 1 ]] || { cat "$FAKE_DIR/herdr_list.log" >&2; fail; }
+[[ "$(grep -cF 'herdr <tab> <list>' "$FAKE_DIR/herdr_list.log")" == 1 ]] || { cat "$FAKE_DIR/herdr_list.log" >&2; fail; }
+cat >"$bin/herdr" <<EOF
+#!/usr/bin/env bash
+printf 'herdr' >>"\$FAKE_DIR/inject.log"
+printf ' <%s>' "\$@" >>"\$FAKE_DIR/inject.log"
+echo >>"\$FAKE_DIR/inject.log"
+EOF
+chmod +x "$bin/herdr"
+cat >"$devkit/scripts/squad-worker.sh" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == --list ]] || exit 2
+for n in 1 2 3 4 5 6 7; do printf '%-12s %-7s %-10s pid %-7s %s\n' "worker-$n" omp dev "10$n" "Task $n"; done
+EOF
+chmod +x "$devkit/scripts/squad-worker.sh"
 
 # 3. /to by number (herdr) and by label prefix (tmux): exact args; ack; current.
 reset_fake
@@ -619,7 +742,7 @@ reset_fake
 fixture "$(upd 300 42 private "/list")"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 list="$(sent_texts)"
-[[ "$list" == *"herdr/w1:p99 [agy · idle] Demo Agent"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"⚪ "*". <b>herdr/w1:p99</b> — Demo Agent"* ]] || { echo "$list" >&2; fail; }
 reset_fake
 echo working >"$FAKE_DIR/herdr_status"
 echo 10 >"$FAKE_DIR/herdr_seq"
@@ -689,7 +812,7 @@ reset_fake
 fixture "$(upd 305 42 private "/list")"
 SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 list="$(sent_texts)"
-[[ "$list" == *"Demo-Tab [claude · idle] &gt; build chat app"* && "$list" != *"Ancient Stale Title"* ]] || { echo "$list" >&2; fail; }
+[[ "$list" == *"⚪ "*". <b>Demo-Tab</b> — &gt; build chat app"* && "$list" != *"Ancient Stale Title"* ]] || { echo "$list" >&2; fail; }
 
 # Case-insensitive prefix /to, bare pane ID /to, and direct /<name|n> shortcut (with and without message).
 reset_fake
@@ -723,7 +846,7 @@ SQUAD_TELEGRAM_HERDR_DISCOVER=force run_once
 out="$(sent_texts)"
 [[ "$out" == *"not all digits"* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"Renamed Demo-Tab → mybot"* ]] || { echo "$out" >&2; fail; }
-[[ "$out" == *"mybot [claude · idle] &gt; build chat app"* ]] || { echo "$out" >&2; fail; }
+[[ "$out" == *"<b>mybot</b> — &gt; build chat app"* ]] || { echo "$out" >&2; fail; }
 [[ "$out" == *"Cleared custom name for mybot"* ]] || { echo "$out" >&2; fail; }
 grep -qF 'herdr <pane> <rename> <w1:p99> <mybot>' "$inject" || { cat "$inject" >&2; fail; }
 grep -qF 'herdr <pane> <send-text> <w1:p99> <[telegram] ping>' "$inject" || { cat "$inject" >&2; fail; }

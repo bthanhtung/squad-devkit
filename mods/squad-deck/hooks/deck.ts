@@ -292,26 +292,40 @@ export function summary(runs: Run[]) {
   return { running, done, failed }
 }
 
-export function statusText(runs: Run[], christmas = false): string | undefined {
+export function statusText(runs: Run[], season: boolean | Season = false): string | undefined {
   if (runs.length === 0) return undefined
   const { running, done, failed } = summary(runs)
-  const prefix = christmas ? '🎄 ' : ''
+  const prefix = season === true || season === 'christmas' ? '🎄 ' : season === 'tet' ? '🧧 ' : ''
 
   return `${prefix}squad ${running}▶ ${done}✓ ${failed}✗`
 }
 
 // --- Seasonal theme -------------------------------------------------------
 
-/** True during December in `auto` mode, or whenever explicitly enabled. */
-export function isChristmas(nowMs: number, choice?: string, envTheme?: string): boolean {
+export type Season = 'christmas' | 'tet' | null
+
+/**
+ * The season in force: an explicit choice (or SQUAD_THEME) wins; `auto` picks by
+ * local date — Dec 1–25 Christmas, Dec 26–31 and January–February Tết, else none.
+ */
+export function seasonOf(nowMs: number, choice?: string, envTheme?: string): Season {
   const pick = (choice !== undefined && choice !== '' && choice !== 'auto' ? choice : envTheme ?? 'auto')
     .trim()
     .toLowerCase()
-  if (pick === 'christmas' || pick === 'xmas' || pick === 'on' || pick === '1') return true
-  if (pick === 'off' || pick === 'none' || pick === '0') return false
-  if (!Number.isFinite(nowMs) || nowMs <= 0) return false
+  if (pick === 'christmas' || pick === 'xmas' || pick === 'on' || pick === '1') return 'christmas'
+  if (pick === 'tet' || pick === 'lunar' || pick === 'newyear' || pick === 'new-year') return 'tet'
+  if (pick === 'off' || pick === 'none' || pick === '0') return null
+  if (!Number.isFinite(nowMs) || nowMs <= 0) return null
+  const date = new Date(nowMs)
+  const month = date.getMonth()
+  if (month === 11) return date.getDate() <= 25 ? 'christmas' : 'tet'
 
-  return new Date(nowMs).getMonth() === 11
+  return month === 0 || month === 1 ? 'tet' : null
+}
+
+/** True while the Christmas season is in force. */
+export function isChristmas(nowMs: number, choice?: string, envTheme?: string): boolean {
+  return seasonOf(nowMs, choice, envTheme) === 'christmas'
 }
 
 const PHI = 0.6180339887498949
@@ -374,6 +388,90 @@ export function christmasSky(width: number, frame: number, row = 0, height = 4):
   const after = bg.slice(pos + sleighW, skyW)
 
   return { before, sleigh, after }
+}
+
+/** A wide (2-column) glyph; `tetGrid` reserves the next cell (`''`) so join('') keeps display width == w. */
+const isWide = (ch: string) => (ch.codePointAt(0) ?? 0) > 0xffff
+
+/** Substring of `text` covering display columns [from, to); a split wide glyph becomes spaces. */
+function sliceCols(text: string, from: number, to: number): string {
+  let col = 0
+  let out = ''
+  for (const ch of text) {
+    const width = isWide(ch) ? 2 : 1
+    const start = col
+    const end = col + width
+    col = end
+    if (end <= from || start >= to) continue
+    out += start >= from && end <= to ? ch : ' '.repeat(Math.min(end, to) - Math.max(start, from))
+  }
+  if (col < to) out += ' '.repeat(to - Math.max(col, from))
+
+  return out
+}
+
+/**
+ * Build a discrete-particle Tết grid mirroring snowGrid: falling blossoms/stars with
+ * golden-ratio columns, ±1 sway and ±2 spacing, plus a firework bursting on row 0 or 1.
+ */
+export function tetGrid(width: number, height: number, frame: number): string[] {
+  const w = Math.max(12, Math.floor(width))
+  const h = Math.max(1, Math.floor(height))
+  const f = Math.floor(Math.max(0, frame))
+  const grid: string[][] = Array.from({ length: h }, () => Array.from({ length: w }, () => ' '))
+  const isFree = (row: number, col: number, span: number): boolean => {
+    if (col < 0 || col + span > w) return false
+    for (let dc = -2; dc <= 2; dc++) {
+      if (dc >= 0 && dc < span) continue
+      const nc = col + dc
+      if (nc >= 0 && nc < w && grid[row][nc] !== ' ') return false
+    }
+
+    return true
+  }
+  const place = (row: number, col: number, glyph: string): void => {
+    grid[row][col] = glyph
+    if (isWide(glyph)) grid[row][col + 1] = ''
+  }
+  if (h >= 2) {
+    for (let k = 0; k < 3; k++) {
+      if ((Math.floor(f / 2) + k) % 3 !== 0) continue
+      const col = Math.floor((((k + 7) * PHI) % 1) * w)
+      const row = k % 2
+      if (!isFree(row, col, 2)) continue
+      place(row, col, k % 2 === 0 ? '🎆' : '🎇')
+    }
+  }
+  const nParticles = Math.max(12, Math.min(36, Math.round((w * h) / 24)))
+  for (let i = 0; i < nParticles; i++) {
+    const speedFrame = i % 2 === 0 ? f : Math.floor(f / 2)
+    const phase = (i * 11 + Math.floor((i * i) / 3)) % h
+    const row = (speedFrame + phase) % h
+    const baseCol = Math.floor((((i + 1) * PHI) % 1) * w)
+    const sway = (Math.floor((row + i) / 3) % 3) - 1
+    const col = (((baseCol + sway) % w) + w) % w
+    const glyph = i % 3 === 0 ? (Math.floor(i / 3) % 2 === 0 ? '🌸' : '🌼') : i % 5 === 0 ? '✦' : '·'
+    const span = isWide(glyph) ? 2 : 1
+    if (!isFree(row, col, span)) continue
+    place(row, col, glyph)
+  }
+
+  return grid.map(cells => cells.join(''))
+}
+
+/** Deterministic single-line Tết sky (vertical blossoms + gliding lion dance & lucky money). */
+export function tetSky(width: number, frame: number, row = 0, height = 4): { before: string; sleigh: string; after: string } {
+  const skyW = Math.max(4, Math.floor(width))
+  const f = Math.floor(Math.max(0, frame))
+  const sleigh = skyW >= 14 ? '🦁🧨🧧💰' : '🧧💰'
+  const sleighW = skyW >= 14 ? 8 : 4
+  const span = Math.max(0, skyW - sleighW)
+  const pos = span > 0 ? span - ((f * 2) % (span + 1)) : 0
+  const rows = tetGrid(skyW, height, f)
+  const idx = ((Math.floor(row) % rows.length) + rows.length) % rows.length
+  const bg = rows[idx]
+
+  return { before: sliceCols(bg, 0, pos), sleigh, after: sliceCols(bg, pos + sleighW, skyW) }
 }
 
 // --- Layout ---------------------------------------------------------------

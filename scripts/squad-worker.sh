@@ -96,7 +96,7 @@ Engines, most trusted first:
 
 Options:
   --engine ENGINE    Worker engine (optional with --role scout: uses configured or cheapest read-only engine)
-  --role ROLE        Role prompt from .squad/roles/ROLE.md (default: dev; scout is read-only, skips worktree, and may omit --plan)
+  --role ROLE        Role prompt from .squad/roles/ROLE.md (default: dev; scout is read-only, skips worktree, and may omit --plan; qa-po is read-only and skips worktree)
   --title TITLE      Task title (default: first line of the brief)
   --task [ID]       Use exact plan task ID (default: worker ID) plus Acceptance; requires --plan
   --brief-file -     Read the brief from stdin
@@ -118,7 +118,7 @@ Options:
   --all-mcp          codex only: keep every configured MCP server
   --timeout MINUTES  Stop the run after this long (default 45, or 10 for scout)
   --worktree         Work in an isolated git worktree (default in git repositories,
-                     except for the reviewer, researcher, scout and security roles)
+                     except for the reviewer, qa-po, researcher, scout and security roles)
   --no-worktree      Work directly in the project directory
   --yolo             Bypass permissions and sandbox (claude, codex, agy only;
                      inherited from SQUAD_DEVKIT_YOLO=1)
@@ -1946,7 +1946,7 @@ on_stop() {
 trap on_stop TERM INT
 
 # Isolated worktree: by default in git repositories, except for the read-only
-# reviewer, researcher, scout and security roles. Fix rounds reuse an unmerged worktree.
+# reviewer, qa-po, researcher, scout and security roles. Fix rounds reuse an unmerged worktree.
 engine_directory="$project_directory"
 repository_root=""
 worktree_path=""
@@ -1958,7 +1958,7 @@ previous_context=""
 case "$worktree_mode" in
   1) use_worktree=1 ;;
   0) ;;
-  *) [[ "$role" != reviewer && "$role" != researcher && "$role" != security && "$role" != scout ]] && use_worktree=1 ;;
+  *) [[ "$role" != reviewer && "$role" != qa-po && "$role" != researcher && "$role" != security && "$role" != scout ]] && use_worktree=1 ;;
 esac
 if (( use_worktree == 1 )); then
   repository_root="$(worktree_repository_root "$project_directory" || true)"

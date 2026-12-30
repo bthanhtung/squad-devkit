@@ -19,8 +19,11 @@ import {
   planCounts,
   progressText,
   redact,
+  seasonOf,
   snowGrid,
   statusText,
+  tetGrid,
+  tetSky,
   strip,
   timeFraction,
   timeLimit,
@@ -405,5 +408,84 @@ test('christmas theme auto-enables in December and turns off after December', ()
   expect(g1[1][col0]).toBe('❄')
   for (const row of g0) {
     expect(row).not.toMatch(/[❄✦·]{2}/)
+  }
+})
+
+const displayWidth = (line: string) =>
+  [...line].reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) > 0xffff ? 2 : 1), 0)
+
+test('seasonOf picks Christmas through Dec 25, Tết from Dec 26 to February, none otherwise', () => {
+  const at = (month: number, day: number) => new Date(2026, month, day, 12).getTime()
+  expect(seasonOf(at(11, 1))).toBe('christmas')
+  expect(seasonOf(at(11, 20))).toBe('christmas')
+  expect(seasonOf(at(11, 25))).toBe('christmas')
+  expect(seasonOf(at(11, 26))).toBe('tet')
+  expect(seasonOf(at(11, 31))).toBe('tet')
+  expect(seasonOf(new Date(2027, 0, 15, 12).getTime())).toBe('tet')
+  expect(seasonOf(new Date(2027, 1, 10, 12).getTime())).toBe('tet')
+  expect(seasonOf(new Date(2027, 2, 3, 12).getTime())).toBeNull()
+  expect(seasonOf(0)).toBeNull()
+  expect(seasonOf(Number.NaN)).toBeNull()
+})
+
+test('seasonOf honours explicit themes and lets the choice override the env', () => {
+  const mar = new Date(2027, 2, 3, 12).getTime()
+  expect(seasonOf(mar, 'tet')).toBe('tet')
+  expect(seasonOf(mar, 'lunar')).toBe('tet')
+  expect(seasonOf(mar, 'newyear')).toBe('tet')
+  expect(seasonOf(mar, 'new-year')).toBe('tet')
+  expect(seasonOf(mar, 'christmas')).toBe('christmas')
+  expect(seasonOf(mar, 'xmas')).toBe('christmas')
+  expect(seasonOf(mar, 'off')).toBeNull()
+  expect(seasonOf(mar, 'none')).toBeNull()
+  expect(seasonOf(mar, 'auto', 'tet')).toBe('tet')
+  expect(seasonOf(mar, 'tet', 'off')).toBe('tet')
+  expect(seasonOf(mar, 'christmas', 'tet')).toBe('christmas')
+  expect(seasonOf(mar, 'off', 'tet')).toBeNull()
+  expect(seasonOf(mar, 'auto', 'christmas')).toBe('christmas')
+  // An unknown choice falls back to the date, as in isChristmas.
+  expect(seasonOf(mar, 'bogus')).toBeNull()
+  expect(seasonOf(new Date(2026, 11, 20, 12).getTime(), 'bogus')).toBe('christmas')
+})
+
+test('statusText prefixes the season emoji and keeps the boolean Christmas form', () => {
+  const runs = [parseStatus(status('a-1', 'running', 1))!]
+  expect(statusText(runs)).toBe('squad 1▶ 0✓ 0✗')
+  expect(statusText(runs, true)).toBe('🎄 squad 1▶ 0✓ 0✗')
+  expect(statusText(runs, 'christmas')).toBe('🎄 squad 1▶ 0✓ 0✗')
+  expect(statusText(runs, 'tet')).toBe('🧧 squad 1▶ 0✓ 0✗')
+  expect(statusText(runs, null)).toBe('squad 1▶ 0✓ 0✗')
+})
+
+test('tetGrid is deterministic and never exceeds the requested display width', () => {
+  for (const width of [12, 14, 40, 80]) {
+    for (const frame of [0, 1, 2, 3, 7, 25]) {
+      const grid = tetGrid(width, 4, frame)
+      expect(grid).toEqual(tetGrid(width, 4, frame))
+      expect(grid).toHaveLength(4)
+      for (const row of grid) {
+        expect(displayWidth(row)).toBe(width)
+        // No two particles sit side by side (spacing of at least 2 columns).
+        expect(row).not.toMatch(/[🌸🌼✦·🎆🎇]{2}/u)
+      }
+    }
+  }
+  // A firework bursts on row 0 or 1, cycling its glyph every three bursts.
+  expect(tetGrid(40, 4, 0)[0]).toContain('🎆')
+  expect(tetGrid(40, 4, 2)[0]).toContain('🎆')
+  expect(tetGrid(40, 4, 4)[1]).toContain('🎇')
+})
+
+test('tetSky glides the Tết sprite and fits the requested width', () => {
+  const wide = tetSky(24, 0)
+  const later = tetSky(24, 5)
+  expect(wide.sleigh).toBe('🦁🧨🧧💰')
+  expect(wide.before.length).not.toBe(later.before.length)
+  expect(tetSky(12, 0).sleigh).toBe('🧧💰')
+  for (const width of [8, 12, 14, 24, 40]) {
+    for (const frame of [0, 3, 11]) {
+      const sky = tetSky(width, frame)
+      expect(displayWidth(sky.before) + displayWidth(sky.sleigh) + displayWidth(sky.after)).toBe(width)
+    }
   }
 })
