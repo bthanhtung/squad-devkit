@@ -33,6 +33,20 @@ tg_hook_notify_idle() {
   esac
 }
 
+# tg_hook_prompt_from_telegram TRANSCRIPT: true when the turn's last real user
+# prompt was typed into the pane by the Telegram bridge (it starts "[telegram]").
+tg_hook_prompt_from_telegram() {
+  local prompt
+  prompt="$(tail -n 3000 "$1" | squad_jq -Rrs '
+    [split("\n")[] | fromjson? | select(type == "object" and .isSidechain != true and .type == "user")
+      | .message.content
+      | if type == "string" then .
+        elif type == "array" then ([.[]? | select(type == "object" and .type == "text") | .text] | join("\n"))
+        else "" end
+      | select(length > 0)] | last // ""' 2>/dev/null)"
+  [[ "$prompt" == "[telegram]"* ]]
+}
+
 tg_hook_main() {
   local event="${1:-}" label="${2:-}" input transcript text type i
   # shellcheck source=squad-telegram-spool.sh
@@ -42,6 +56,11 @@ tg_hook_main() {
   input="$(cat)"
   case "$event" in
     stop)
+      # TELEGRAM_NOTIFY_REPLY=telegram: push only turns started from Telegram.
+      if [[ "$(tg_notify_reply_mode)" == telegram ]]; then
+        transcript="$(printf '%s' "$input" | squad_jq -r '.transcript_path // empty')"
+        [[ -n "$transcript" && -f "$transcript" ]] && tg_hook_prompt_from_telegram "$transcript" || return 0
+      fi
       # Newer Claude Code versions send the final reply on Stop directly.
       text="$(printf '%s' "$input" | squad_jq -r '
         if (.last_assistant_message | type) == "string" then .last_assistant_message else empty end')"
@@ -63,6 +82,7 @@ tg_hook_main() {
       [[ -n "$text" ]] && tg_spool_put "$label" reply "$text"
       ;;
     notification)
+      tg_notify_waiting || return 0
       type="$(printf '%s' "$input" | squad_jq -r '.notification_type // empty')"
       text="$(printf '%s' "$input" | squad_jq -r '.message // empty')"
       if [[ "$(_tg_lower "$type")" == idle_prompt ]] \

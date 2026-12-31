@@ -95,19 +95,17 @@ function readEnvTheme($: any): Promise<string | undefined> {
   return envTheme
 }
 
-// A squad session has a squad environment variable or a .squad/workers folder in its directory.
-// The plugin may be installed for every session, so the others get /deck and nothing else.
+// A squad session has a squad environment variable, set by the squad-devkit launcher.
+// A plain session whose directory merely holds .squad/workers is not one: it has no
+// manager id, so it would show every tab's runs. The plugin may be installed for every
+// session, so the others get /deck and nothing else (/deck open still shows every run).
 function isSquadSession($: any): Promise<boolean> {
   squadSession ??= (async () => {
     const manager = await $.env.get('SQUAD_MANAGER_ID').catch(() => undefined)
     if (typeof manager === 'string' && manager !== '') return true
     const workspace = await $.env.get('SQUAD_DEVKIT_WORKSPACE').catch(() => undefined)
-    if (typeof workspace === 'string' && workspace !== '') return true
-    const cwd = await $.session.cwd().catch(() => undefined)
-    if (typeof cwd !== 'string' || cwd === '') return false
-    const stat = await $.fs.stat(`${cwd.replace(/\/+$/, '')}/.squad/workers`).catch(() => undefined)
 
-    return stat?.kind === 'dir'
+    return typeof workspace === 'string' && workspace !== ''
   })()
 
   return squadSession

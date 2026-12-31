@@ -36,6 +36,27 @@ tg_push_content() {
   [[ "$value" == 1 ]]
 }
 
+# False when TELEGRAM_NOTIFY_WAITING=0 in the config: the manager's Notification
+# hook (permission prompts, opted-in idle notices) pushes nothing.
+# Replies to a message sent from Telegram (herdr watch) are not affected.
+tg_notify_waiting() {
+  local file value
+  file="$(tg_config_file)"
+  [[ -f "$file" ]] || return 0
+  value="$(sed -nE 's/^(export[[:space:]]+)?TELEGRAM_NOTIFY_WAITING=//p' "$file" 2>/dev/null | tail -n 1 | tr -d "\"'")"
+  [[ "$value" != 0 ]]
+}
+
+# TELEGRAM_NOTIFY_REPLY in the config: "all" (default) pushes every finished
+# manager turn; "telegram" pushes only turns whose prompt came from Telegram.
+tg_notify_reply_mode() {
+  local file value
+  file="$(tg_config_file)"
+  value=""
+  [[ -f "$file" ]] && value="$(sed -nE 's/^(export[[:space:]]+)?TELEGRAM_NOTIFY_REPLY=//p' "$file" 2>/dev/null | tail -n 1 | tr -d "\"'" | sed -E 's/[[:space:]]+$//')"
+  case "$value" in telegram) printf 'telegram\n' ;; *) printf 'all\n' ;; esac
+}
+
 _tg_lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # tg_workspace_excluded PATH: true when PATH is, or is inside, a path prefix
@@ -102,7 +123,16 @@ tg_sanitize() {
 
 # Prints TEXT with secrets and personal data replaced by [REDACTED:<kind>].
 # Runs before anything is spooled or sent: Telegram stores every message.
+# TELEGRAM_REDACT=0 in the config sends text as is (a personal machine only).
 tg_redact() {
+  local tg_redact_cfg tg_redact_value=""
+  tg_redact_cfg="$(tg_config_file)"
+  [[ -f "$tg_redact_cfg" ]] &&
+    tg_redact_value="$(sed -nE 's/^(export[[:space:]]+)?TELEGRAM_REDACT=//p' "$tg_redact_cfg" 2>/dev/null | tail -n 1 | tr -d "\"'" | sed -E 's/[[:space:]]+$//')"
+  if [[ "$tg_redact_value" == 0 ]]; then
+    printf '%s' "${1:-}"
+    return 0
+  fi
   printf '%s' "${1:-}" | squad_jq -Rrs '
     gsub("(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"; "[REDACTED:private-key]")
     | gsub("(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*$"; "[REDACTED:private-key]")
