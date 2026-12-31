@@ -481,6 +481,41 @@ spool_file="$(find "$state/outbox" -maxdepth 1 -name '*.json' | head -n 1)"
 if grep -q 'supersecret123\|a\.b@example\.com\|ghp_' "$spool_file"; then fail; fi
 grep -q '\[REDACTED:secret\]' "$spool_file" || fail
 rm -rf "$state/outbox"
+# TELEGRAM_REDACT=0 sends text as is.
+cfg_redact_backup="$(cat "$SQUAD_DEVKIT_TELEGRAM_CONFIG")"
+printf '%s\nTELEGRAM_REDACT=0\n' "$cfg_redact_backup" >"$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+[[ "$(tg_redact "mail a.b@example.com")" == "mail a.b@example.com" ]] || fail
+printf '%s\n' "$cfg_redact_backup" >"$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+[[ "$(tg_redact "mail a.b@example.com")" == "mail [REDACTED:email]" ]] || fail
+# Notification hook: queues a permission prompt unless TELEGRAM_NOTIFY_WAITING=0.
+cfg_backup="$(cat "$SQUAD_DEVKIT_TELEGRAM_CONFIG")"
+printf '{"message":"Claude needs your permission to use Bash"}' | bash "$repo_root/scripts/lib/squad-telegram-hook.sh" notification projA/manager-1
+[[ "$(find "$state/outbox" -name '*.json' | wc -l | tr -d ' ')" == 1 ]] || fail
+rm -rf "$state/outbox"
+printf '%s\nTELEGRAM_NOTIFY_WAITING=0\n' "$cfg_backup" >"$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+printf '{"message":"Claude needs your permission to use Bash"}' | bash "$repo_root/scripts/lib/squad-telegram-hook.sh" notification projA/manager-1
+[[ "$(find "$state/outbox" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')" == 0 ]] || fail
+printf '%s\n' "$cfg_backup" >"$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+rm -rf "$state/outbox"
+# Stop hook with TELEGRAM_NOTIFY_REPLY=telegram: only a turn started from Telegram is pushed.
+hook_tr="$temp_directory/hook-transcript.jsonl"
+printf '%s\n' '{"type":"user","message":{"content":"local prompt"}}' \
+  '{"type":"assistant","message":{"content":[{"type":"text","text":"local answer"}]}}' >"$hook_tr"
+printf '%s\nTELEGRAM_NOTIFY_REPLY=telegram\n' "$cfg_backup" >"$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+printf '{"transcript_path":"%s"}' "$hook_tr" | bash "$repo_root/scripts/lib/squad-telegram-hook.sh" stop projA/manager-1
+[[ "$(find "$state/outbox" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')" == 0 ]] || fail
+printf '%s\n' '{"type":"user","message":{"content":"[telegram] remote prompt"}}' \
+  '{"type":"assistant","message":{"content":[{"type":"text","text":"remote answer"}]}}' >"$hook_tr"
+printf '{"transcript_path":"%s"}' "$hook_tr" | bash "$repo_root/scripts/lib/squad-telegram-hook.sh" stop projA/manager-1
+[[ "$(find "$state/outbox" -name '*.json' | wc -l | tr -d ' ')" == 1 ]] || fail
+rm -rf "$state/outbox"
+# Default (all): a local turn is pushed too.
+printf '%s\n' "$cfg_backup" >"$SQUAD_DEVKIT_TELEGRAM_CONFIG"
+printf '%s\n' '{"type":"user","message":{"content":"local prompt"}}' \
+  '{"type":"assistant","message":{"content":[{"type":"text","text":"local answer"}]}}' >"$hook_tr"
+printf '{"transcript_path":"%s"}' "$hook_tr" | bash "$repo_root/scripts/lib/squad-telegram-hook.sh" stop projA/manager-1
+[[ "$(find "$state/outbox" -name '*.json' | wc -l | tr -d ' ')" == 1 ]] || fail
+rm -rf "$state/outbox"
 
 # 10. Outbox: by default only metadata leaves; with TELEGRAM_PUSH_CONTENT=1 the
 # (redacted) text is sent with prefixes and escaped HTML, deleted on 200, kept

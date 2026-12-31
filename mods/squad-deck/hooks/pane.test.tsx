@@ -248,9 +248,9 @@ test('a session that is not a squad session only gets /deck', async ($, on) => {
   expect(calls.opened).toEqual(['squad-deck'])
 })
 
-test('a .squad/workers folder in the session directory makes it a squad session', async ($, on) => {
+test('a .squad/workers folder alone does not make it a squad session', async ($, on) => {
   const calls = await boot($, on, FILES, false, { SQUAD_DEVKIT_SESSION_START: '1000' }, true)
-  expect(calls.opened).toContain('squad-deck')
+  expect(calls.opened).not.toContain('squad-deck')
 })
 
 test('SQUAD_MANAGER_ID alone makes it a squad session', async ($, on) => {

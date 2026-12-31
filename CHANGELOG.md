@@ -7,6 +7,7 @@ releases.
 ## [Unreleased]
 
 ### Added
+- Telegram flags in `telegram.env`: `TELEGRAM_NOTIFY_WAITING=0` stops every waiting push from manager hooks (permission prompts included), `TELEGRAM_NOTIFY_REPLY=telegram` pushes a finished turn only when it was started from Telegram, and `TELEGRAM_REDACT=0` sends text unmasked (personal machine only). Defaults are unchanged.
 - Built-in `writer` role for prose people will read (posts, page copy, announcements, scripts): friendly and close, yet deep, polished and sharp, with diplomatic tact and journalistic discipline, and explicit rules against AI-sounding filler and invented material. The manager role assigns such work to it and shows the human the draft before publishing. Shell completions now also offer `qa-po`.
 - Built-in `qa-po` role: a read-only QA-QC + BA-PO review of a dev worker's diff (acceptance met/not met, edge cases, severity, `Verdict: PASS|FIX|ASK-PO`); the manager role runs it before merging moderate- and high-risk work.
 - Squad deck Tết / New Year seasonal theme: `auto` now draws the Christmas sky on Dec 1–25 and the Tết sky from Dec 26 to the end of February (falling blossoms, flashing `🎆`/`🎇` fireworks, a gliding `🦁🧨🧧💰` sprite, a `Chúc Mừng Năm Mới · Happy New Year` band and a `🧧` status-line prefix). `/deck theme auto|christmas|tet|off` (`tet` aliases `lunar`, `newyear`, `new-year`, case-insensitive) selects it for one session.
@@ -22,6 +23,7 @@ releases.
 - Removed agy as a worker engine: Antigravity blocks CLI calls from other AI agents. agy remains available as a manager. A saved `workers=` or `SQUAD_DEVKIT_WORKERS` that names agy is ignored with a one-line note; `squad-worker --engine agy` and `squad-devkit --workers agy` exit 2. Sub-managers run on `claude` or `codex`, and their children default to `opencode`.
 
 ### Behaviour changes
+- The squad deck no longer treats a session as a squad session only because its folder has `.squad/workers`, so plain `claude` tabs do not show every manager's workers.
 - A Claude Code manager receives one completion message per run: the manager launcher exports `SQUAD_WORKER_NOTIFY=exit`, so the worker skips its own `completed`, `PARTIAL`, `failed` and `stopped` `squad send` calls while the background Bash exit still shows the report; questions still reach the manager inbox.
 - Claude workers launched with `--role researcher` now get the `WebSearch` and `WebFetch` tools, pre-approved for headless runs; their shell stays sandboxed.
 

@@ -119,6 +119,9 @@ Control every running squad-devkit manager (in `tmux` or `herdr`) and any live a
 
    ```
    TELEGRAM_PUSH_CONTENT=0   # default: push only a short notice
+   TELEGRAM_NOTIFY_WAITING=1 # 0: no waiting pushes from manager hooks, permission prompts included
+   TELEGRAM_NOTIFY_REPLY=all # telegram: push a finished turn only when you sent it from Telegram
+   TELEGRAM_REDACT=1         # 0: send text without masking secrets/emails/phones (personal machine only)
    TELEGRAM_GUARD=1          # default: block dangerous tool calls
    ```
 
